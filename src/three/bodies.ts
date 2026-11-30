@@ -65,9 +65,10 @@ export class Moon {
     this.incline = ((index % 3) - 1) * 0.22 + 0.08;
     const material = createSurfaceMaterial({
       kind: "moon",
-      colors: [mixHex("#34343c", accent, 0.22), mixHex("#b9b9c4", accent, 0.3)],
+      // grey-brown regolith with only a hint of the planet colour
+      colors: [mixHex("#3b3936", accent, 0.07), mixHex("#a39d94", accent, 0.09)],
       atmo: accent,
-      haze: 0.25,
+      haze: 0,
       seed: index * 7.3 + planetRadius,
       octaves: Math.min(octaves, 4),
     });
@@ -167,7 +168,8 @@ export class PlanetBody {
     const atmoScale = def.kind === "gas" ? 1.1 : 1.14;
     this.atmosphere = new THREE.Mesh(
       new THREE.SphereGeometry(def.radius * atmoScale, 64, 48),
-      createAtmosphereMaterial(def.atmo, def.atmoStrength, atmoScale, def.sunset),
+      // (gas giants show no glowing limb in real pictures, only a faint haze)
+      createAtmosphereMaterial(def.atmo, def.atmoStrength * (def.kind === "gas" || def.kind === "ringed" ? 0.35 : 1), atmoScale, def.sunset),
     );
     this.atmosphere.renderOrder = 1;
     this.holder.add(this.atmosphere);
@@ -209,8 +211,8 @@ export class PlanetBody {
       const mat = new THREE.MeshStandardMaterial({
         color: def.colors[1],
         emissive: new THREE.Color(def.colors[3] ?? def.accent),
-        emissiveIntensity: 0.55,
-        roughness: 0.25,
+        emissiveIntensity: 0.18,
+        roughness: 0.18,
         metalness: 0.1,
         flatShading: true,
       });

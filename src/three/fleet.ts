@@ -19,11 +19,11 @@ export type Faction = 0 | 1;
 /** the kind of fighter: 0 patrol, 1 raider, 2 star squadron (on the patrol's side) */
 type Kind = 0 | 1 | 2;
 
-const FIGHTER_LEN = 0.085;
+const FIGHTER_LEN = 0.13;
 const CAPITAL_LEN = 0.62;
 const BOLT_SPEED = 2.4;
 const HEAVY_SPEED = 1.5;
-const HIT_RADIUS = 0.03;
+const HIT_RADIUS = 0.045;
 const TRAIL_POINTS = 12;
 
 // (by kind: patrol, raider, star squadron) Red bolts for the patrol, green for the raiders, gold for the squadron;
@@ -466,8 +466,6 @@ interface Capital {
   phase: number;
   axis: THREE.Vector3;
   turrets: THREE.Vector3[];
-  /** the nozzles at the back: where they glow, and how large */
-  engines: { p: THREE.Vector3; size: number }[];
   cooldown: number;
 }
 
@@ -568,7 +566,7 @@ export class Fleet {
           star: 0,
           offset: null,
           chain,
-          lag: i * 0.075 + (i ? this.rand() * 0.015 : 0),
+          lag: i * 0.105 + (i ? this.rand() * 0.02 : 0),
           alive: true,
           hp: 0,
           respawn: 0,
@@ -627,18 +625,16 @@ export class Fleet {
 
     // The two big ships, further back, facing each other at an angle.
     const capitalShapes = [carrierShape(), hammerShape()];
-    const capitalDefs: { base: Vec3; yaw: number; turrets: Vec3[]; engines: Vec3[] }[] = [
+    const capitalDefs: { base: Vec3; yaw: number; turrets: Vec3[] }[] = [
       {
         base: [-1.95, 0.5, -2.3],
         yaw: HALF_PI - 0.42,
         turrets: [[0, 0.06, 0.22], [0, 0.06, -0.08], [0, -0.06, 0.02], [0.08, 0, 0.3]],
-        engines: CARRIER_NOZZLES.map(([x, y, r]) => [x, y, r] as Vec3),
       },
       {
         base: [2.05, -0.38, -2.7],
         yaw: -HALF_PI + 0.42,
         turrets: [[0, 0.14, -0.12], [0.17, 0.06, 0.4], [-0.17, 0.06, 0.4], [0, -0.07, 0.0]],
-        engines: CRUISER_NOZZLES.map(([x, y, r]) => [x, y, r] as Vec3),
       },
     ];
     capitalDefs.forEach((def, i) => {
@@ -657,8 +653,6 @@ export class Fleet {
         phase: i * 2.1,
         axis: new THREE.Vector3(),
         turrets: def.turrets.map((t) => new THREE.Vector3(...t).multiplyScalar(CAPITAL_LEN)),
-        // (the glow sits just behind each nozzle, a little larger than it)
-        engines: def.engines.map(([x, y, r]) => ({ p: new THREE.Vector3(x, y, i ? -0.475 : -0.545).multiplyScalar(CAPITAL_LEN), size: r * CAPITAL_LEN * 4.4 })),
         cooldown: 0.5 + this.rand() * 1.5,
       });
     });
@@ -697,7 +691,7 @@ export class Fleet {
     const fighters = this.fighters.length + this.starCapacity;
     this.trailBatch = new StreakBatch(fighters * TRAIL_POINTS * 2, { minPx: 1.2 });
     this.boltBatch = new StreakBatch(this.bolts.length + fighters, { core: 1.5, minPx: 1.8 });
-    this.glows = new GlowPoints(this.particles.length + fighters * 2 + 12, { minPx: 2 });
+    this.glows = new GlowPoints(this.particles.length, { minPx: 2 });
     this.group.add(this.trailBatch.mesh, this.boltBatch.mesh, this.glows.points);
   }
 
@@ -949,7 +943,7 @@ export class Fleet {
       if (!o.alive || o.faction === f.faction) continue;
       const to = this.tmp.copy(o.pos).sub(f.pos);
       const d = to.length();
-      if (d > 1.0 || d < 0.05) continue;
+      if (d > 1.0 || d < 0.08) continue;
       const aim = to.dot(f.fwd) / d;
       if (aim < 0.9) continue;
       const score = aim - d * 0.25;
@@ -1022,8 +1016,8 @@ export class Fleet {
     b.speed = heavy ? HEAVY_SPEED : BOLT_SPEED;
     // (short, thick bolts with a white-hot core)
     b.life = heavy ? 4 : 0.62;
-    b.len = heavy ? 0.24 : 0.075;
-    b.width = heavy ? 0.022 : 0.0105;
+    b.len = heavy ? 0.24 : 0.1;
+    b.width = heavy ? 0.022 : 0.014;
     b.faction = faction;
     b.heavy = heavy;
   }
@@ -1126,8 +1120,8 @@ export class Fleet {
   private explode(p: THREE.Vector3, faction: Faction) {
     const v = this.pv;
     const r = () => this.rand();
-    this.spawnParticle(p, v.set(0, 0, 0), 0.22, 0.16, 1.4, 0, WHITE_HOT, 1.0, true);
-    this.spawnParticle(p, v.set(0, 0, 0), 0.55, 0.11, 1.2, 0, FIRE, 0.9, true);
+    this.spawnParticle(p, v.set(0, 0, 0), 0.22, 0.21, 1.4, 0, WHITE_HOT, 1.0, true);
+    this.spawnParticle(p, v.set(0, 0, 0), 0.55, 0.15, 1.2, 0, FIRE, 0.9, true);
     for (let i = 0; i < 24; i++) {
       this.randomDir(v).multiplyScalar(0.08 + r() * 0.22);
       this.spawnParticle(p, v, 0.5 + r() * 0.7, 0.03 + r() * 0.03, 1.6, 2.2, i % 3 ? FIRE : EMBER_HOT, 0.5 + r() * 0.4);
@@ -1169,7 +1163,6 @@ export class Fleet {
   // ---------- drawing ----------
 
   private draw() {
-    const t = this.time;
     const hidden = this.mat.makeScale(0, 0, 0);
     for (const m of this.meshes) {
       for (let i = 0; i < m.hull.count; i++) {
@@ -1197,17 +1190,9 @@ export class Fleet {
         this.boltBatch.push(f.pos.x, f.pos.y, f.pos.z, tail.x, tail.y, tail.z, ARRIVE, 1 - f.arrive, 0.02, 0.004, 0.1);
       }
 
-      // engines
-      const flicker = 0.85 + 0.15 * Math.sin(t * 41 + f.slot * 3.1) * Math.sin(t * 27 + f.slot);
-      const c = ENGINE[f.kind];
-      for (const e of ENGINES[f.kind]) {
-        const p = this.tmp.copy(e).multiplyScalar(FIGHTER_LEN).applyQuaternion(f.quat).add(f.pos);
-        this.glows.push(p.x, p.y, p.z, c.r, c.g, c.b, flicker * grow, ENGINE_SIZE[f.kind]);
-      }
-
       // trails: back along the recent path (kept for the middle of the stern, shifted out to each engine)
       const offsets = TRAILS[f.kind];
-      const w = offsets.length > 1 ? 0.01 : 0.013;
+      const w = offsets.length > 1 ? 0.014 : 0.018;
       for (const ox of offsets) {
         const shift = this.tmp2.copy(f.left).multiplyScalar(ox * FIGHTER_LEN);
         const head = this.enginePoint(f, this.tmp).add(shift);
@@ -1231,14 +1216,6 @@ export class Fleet {
     for (const m of this.meshes) {
       m.hull.instanceMatrix.needsUpdate = true;
       m.glow.instanceMatrix.needsUpdate = true;
-    }
-
-    for (const c of this.capitals) {
-      const col = ENGINE[c.faction];
-      for (const e of c.engines) {
-        const p = this.tmp.copy(e.p).applyQuaternion(c.group.quaternion).add(c.group.position);
-        this.glows.push(p.x, p.y, p.z, col.r, col.g, col.b, 0.9 + 0.1 * Math.sin(t * 13 + e.p.x * 50), e.size);
-      }
     }
 
     for (const b of this.bolts) {
@@ -1270,12 +1247,7 @@ const EMBER = new THREE.Color(1.3, 0.32, 0.08);
 const RING_BLUE = new THREE.Color(1.0, 1.6, 2.6);
 const RING_EMBER = new THREE.Color(2.4, 1.3, 0.6);
 const ARRIVE = new THREE.Color(1.6, 2.0, 2.8);
-const LANCE_ENGINES = [new THREE.Vector3(-0.4, -0.006, -0.48), new THREE.Vector3(0.4, -0.006, -0.48)];
-const DART_ENGINES = [new THREE.Vector3(0, 0, -0.5)];
-const STAR_ENGINES = [new THREE.Vector3(-0.085, -0.012, -0.53), new THREE.Vector3(0.085, -0.012, -0.53)];
-/** (by kind) where the engines glow and how large, where the trail starts, and how far out to the sides it runs */
-const ENGINES = [LANCE_ENGINES, DART_ENGINES, STAR_ENGINES];
-const ENGINE_SIZE = [0.034, 0.046, 0.028];
+/** (by kind) where the trail starts, and how far out to the sides it runs */
 const ENGINE_POINT = [new THREE.Vector3(0, -0.006, -0.47), new THREE.Vector3(0, 0, -0.48), new THREE.Vector3(0, -0.012, -0.5)];
 const TRAILS = [[-0.4, 0.4], [0], [0]];
 

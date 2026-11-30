@@ -19,7 +19,7 @@ function head(section: Section, sub: string) {
   return `
     <header class="sec-head" data-r>
       <div class="sh-bar">
-        <p class="kicker"><span class="kdot"></span>Planet ${pad2(section.number)} · ${esc(section.world)}</p>
+        <p class="kicker">Planet ${pad2(section.number)} · ${esc(section.world)}</p>
         <p class="sh-data" aria-hidden="true">${readings}</p>
       </div>
       <div class="sh-main">
@@ -219,7 +219,7 @@ export function projectView(section: Section, p: Project) {
   return `
     <a class="back" href="${route(section)}" data-r>${ICON.arrowLeft}<span>${esc(section.name)}</span></a>
     <header class="sec-head proj-head" data-r>
-      <p class="kicker"><span class="kdot"></span>Projekt ${pad2(i + 1)} / ${pad2(list.length)} · ${esc(p.category)}</p>
+      <p class="kicker">Projekt ${pad2(i + 1)} / ${pad2(list.length)} · ${esc(p.category)}</p>
       <h2 class="sec-title" id="panel-title" tabindex="-1">${chars(p.shortTitle)}</h2>
       ${p.subtitle ? `<p class="sec-sub">${esc(p.subtitle)}</p>` : ""}
     </header>

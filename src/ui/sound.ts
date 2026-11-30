@@ -184,7 +184,7 @@ export class Sound {
   }
 
   /** Effects for the mini game (quiet; only while sound is on). */
-  sfx(kind: "shot" | "hit" | "boom" | "bigboom" | "power" | "hurt" | "wave") {
+  sfx(kind: "shot" | "hit" | "boom" | "bigboom" | "power" | "hurt" | "wave" | "laser") {
     if (!this.enabled || !this.ctx || !this.master || !this.noise) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
@@ -248,6 +248,11 @@ export class Sound {
       case "wave":
         tone("triangle", 440, 445, 0.16, 0.05);
         tone("triangle", 660, 665, 0.24, 0.05, 0.12);
+        break;
+      case "laser":
+        tone("sawtooth", 90, 70, 1.2, 0.05);
+        tone("sine", 1200, 300, 0.5, 0.03);
+        noise(0.9, 2400, 400, 0.05);
         break;
     }
   }

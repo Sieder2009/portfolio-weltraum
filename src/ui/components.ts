@@ -48,7 +48,7 @@ export function renderHero(el: HTMLElement) {
     ` · <a class="hint-link" href="#/spiel">${game}</a>`;
   el.innerHTML = `
     <div class="hero-inner">
-      <p class="kicker" data-r><span class="kdot"></span>${esc(about.githubName || "Portfolio")} · Portfolio</p>
+      <p class="kicker" data-r>${esc(about.githubName || "Portfolio")} · Portfolio</p>
       <h1 class="hero-title" id="hero-title">
         ${first ? `<span class="hero-line">${chars(first)}</span>` : ""}
         <span class="hero-line">${chars(last, first.length)}</span>
@@ -277,7 +277,7 @@ export function renderMenu(el: HTMLElement) {
   el.innerHTML = `
     <div class="menu-inner">
       <div class="menu-head">
-        <p class="kicker"><span class="kdot"></span>Navigation</p>
+        <p class="kicker">Navigation</p>
         <button class="icon-btn menu-close" type="button"><span class="ib-icon">${ICON.close}</span><span class="ib-label">Schließen</span></button>
       </div>
       <nav aria-label="Alle Bereiche"><ol class="menu-list">${rows.join("")}</ol></nav>
@@ -289,43 +289,21 @@ export function renderMenu(el: HTMLElement) {
 }
 
 // ---------- Loader ----------
-// The loading screen is in index.html from the first paint (sun, name, bar). Once the scripts are there, the planets
-// join on their orbits and light up one after another while the scene is built.
+// The loading screen is in index.html from the first paint (sun, name, bar, drifting stars). As soon as the scene has
+// painted its sky, the real Milky Way fades in behind it; the planets stay hidden until the jump into the system.
 
 interface LoaderState {
   target: number;
   shown: number;
   last: number;
   pct: string;
-  orbits: HTMLElement[];
 }
 
 const loaders = new WeakMap<HTMLElement, LoaderState>();
 
 export function renderLoader(el: HTMLElement) {
-  const system = el.querySelector<HTMLElement>(".loader-system");
-  if (system && !system.querySelector(".lo-orbit")) {
-    const orbits = sections.map((s) => s.body.orbit);
-    const sizes = sections.map((s) => s.body.radius);
-    const [o0, o1] = [Math.min(...orbits), Math.max(...orbits)];
-    const [s0, s1] = [Math.min(...sizes), Math.max(...sizes)];
-    system.insertAdjacentHTML(
-      "beforeend",
-      sections
-        .map((s, i) => {
-          // (the real orbits and sizes, scaled down; inner planets turn faster, as with Kepler)
-          const r = 64 + ((s.body.orbit - o0) / Math.max(1e-6, o1 - o0)) * 90;
-          const size = 5 + ((s.body.radius - s0) / Math.max(1e-6, s1 - s0)) * 5;
-          const period = 5.5 * Math.pow(r / 64, 1.5);
-          const phase = (i * 0.618034) % 1;
-          return `<span class="lo-orbit" style="--r:${r.toFixed(1)}px;--s:${size.toFixed(1)}px;--t:${period.toFixed(2)}s;--o:${(-phase * period).toFixed(2)}s;--angle:${(phase * 360).toFixed(1)}deg;--a:${s.accent};--n:${i}"><i class="lo-ring"></i><i class="lo-path"><i class="lo-spin"><b class="lo-planet"></b></i></i></span>`;
-        })
-        .join(""),
-    );
-  }
-  const state: LoaderState = { target: 0, shown: 0, last: 0, pct: "", orbits: [...el.querySelectorAll<HTMLElement>(".lo-orbit")] };
+  const state: LoaderState = { target: 0, shown: 0, last: 0, pct: "" };
   loaders.set(el, state);
-  requestAnimationFrame(() => el.classList.add("is-built"));
 
   const pct = el.querySelector<HTMLElement>(".loader-pct");
   const tick = (now: number) => {
@@ -333,14 +311,22 @@ export function renderLoader(el: HTMLElement) {
     state.last = now;
     state.shown += (state.target - state.shown) * (1 - Math.exp(-dt * 4.5));
     if (state.target - state.shown < 0.003) state.shown = state.target;
-    const text = `${Math.round(state.shown * 100)} %`;
+    const text = `${Math.round(state.shown * 100)} %`;
     if (pct && text !== state.pct) pct.textContent = state.pct = text;
-    // (planet n of 8 lights up at n/9 of the way)
-    const lit = Math.floor(state.shown * (state.orbits.length + 1) + 1e-6);
-    state.orbits.forEach((o, i) => o.classList.toggle("is-on", i < lit));
     if (el.isConnected && !el.classList.contains("is-done")) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
+}
+
+/** The sky the scene has painted (Milky Way, stars, black hole; no planets) fades in behind the loading screen. */
+export function setLoaderSky(el: HTMLElement, picture: HTMLCanvasElement) {
+  if (el.classList.contains("is-done") || el.querySelector(".loader-galaxy")) return;
+  const wrap = document.createElement("div");
+  wrap.className = "loader-galaxy";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.appendChild(picture);
+  el.prepend(wrap);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("has-galaxy")));
 }
 
 export function setLoaderProgress(el: HTMLElement, p: number, label: string) {
@@ -378,7 +364,7 @@ export function renderLost(el: HTMLElement, address: string) {
         <span class="lc-zero"><span class="lc-ring"></span><span class="lc-ghost"></span><span class="lc-path"><span class="lc-spin"><span class="lc-moon"></span></span></span></span>
         <span class="lc-digit">4</span>
       </div>
-      <p class="kicker" data-r><span class="kdot"></span>Fehler 404 · Signal verloren</p>
+      <p class="kicker" data-r>Fehler 404 · Signal verloren</p>
       <h2 class="lost-title" id="lost-title" tabindex="-1">${chars("Hier ist nur leerer Raum.")}</h2>
       <p class="lost-text" data-r>Unter <code>${esc(address)}</code> gibt es keinen Planeten – vielleicht ein Tippfehler oder ein veralteter Link.</p>
       <div class="lost-actions" data-r>

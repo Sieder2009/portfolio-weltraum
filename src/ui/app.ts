@@ -14,6 +14,7 @@ import {
   renderTopbar,
   setDockActive,
   setLoaderProgress,
+  setLoaderSky,
   setSoundButton,
   setStarCount,
   setThumbnails,
@@ -204,6 +205,7 @@ export class App {
       onFrame: (f) => this.labels?.update(f),
       beforeFrame: (time) => this.frame(time),
       onProgress: (p, label) => setLoaderProgress(this.loader, p * 0.9, label),
+      onSky: (picture) => setLoaderSky(this.loader, picture),
       onWarp: (phase) => (phase === "enter" ? this.sound.jump() : this.sound.dropOut()),
     });
     this.universe = universe;

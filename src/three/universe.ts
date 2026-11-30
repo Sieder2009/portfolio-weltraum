@@ -51,6 +51,8 @@ export interface UniverseOptions {
   onProgress?: (p: number, label: string) => void;
   /** the jump into hyperspace and the drop out of it */
   onWarp?: (phase: "enter" | "exit") => void;
+  /** as soon as the sky is painted: a picture of it alone (stars, Milky Way, black hole; no planets), for the loader */
+  onSky?: (picture: HTMLCanvasElement) => void;
 }
 
 const SUN_RADIUS = 5;
@@ -173,6 +175,7 @@ export class Universe {
     const nebula = bakeNebula(this.renderer, low ? 1024 : 2048, this.octaves, frame);
     this.sky = createSky(nebula.texture, frame);
     this.scene.add(this.sky);
+    this.pictureSky();
     await tick();
 
     progress(0.45, "Planeten werden geformt");
@@ -233,6 +236,35 @@ export class Universe {
     this.update(0.016);
     await tick();
     progress(1, "Letzte Systemprüfung");
+  }
+
+  /**
+   * The sky as the overview will show it, drawn once while the scene holds nothing else yet (the planets come
+   * later), and handed over as a picture: the loading screen shows the real Milky Way behind it.
+   */
+  private pictureSky() {
+    const done = this.opts.onSky;
+    if (!done) return;
+    try {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this.renderer.setSize(w, h, false);
+      for (const s of [this.stars, this.bandStars, this.dust]) s.material.uniforms.uPixelRatio.value = this.dpr;
+      const view = this.rig.overviewView();
+      const cam = new THREE.PerspectiveCamera(this.rig.camera.fov, w / h, 0.1, 9000);
+      cam.up.copy(view.up);
+      cam.lookAt(view.dir);
+      this.renderer.render(this.scene, cam);
+      const src = this.renderer.domElement;
+      const picture = document.createElement("canvas");
+      picture.width = src.width;
+      picture.height = src.height;
+      // (copied in the same task as the drawing, while the drawing buffer still holds it)
+      picture.getContext("2d")?.drawImage(src, 0, 0);
+      done(picture);
+    } catch (err) {
+      console.warn("Himmel für den Ladebildschirm nicht verfügbar.", err);
+    }
   }
 
   /** Small pictures of every planet (for the dock and the menu), drawn with the real shaders. */

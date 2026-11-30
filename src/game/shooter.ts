@@ -1,9 +1,9 @@
 // Sternenschwarm: a small vertical space shooter, opened by clicking a ship in the background battle.
 // You fly a patrol fighter; squadrons of raiders fly in, line up in formation, dive at you and shoot; every fifth
-// wave their flagship comes down itself. The ships and colours are those of the battle behind the site. The field, the ships and the effects are drawn into a canvas (every sprite is painted once, in
+// wave one of their capital ships comes down itself (flagship, carrier, lance cruiser, the twins, in turn). The ships and colours are those of the battle behind the site. The field, the ships and the effects are drawn into a canvas (every sprite is painted once, in
 // code); scores, banners and menus are HTML on top of it, in the look of the rest of the site.
 
-export type SfxKind = "shot" | "hit" | "boom" | "bigboom" | "power" | "hurt" | "wave";
+export type SfxKind = "shot" | "hit" | "boom" | "bigboom" | "power" | "hurt" | "wave" | "laser";
 
 export interface GameAudio {
   sfx(kind: SfxKind): void;
@@ -37,9 +37,15 @@ const SHIELD_TIME = 8;
 /** free room beside the field (CSS px) from which on the score panels sit beside it */
 const SIDE_ROOM = 250;
 
-type State = "title" | "play" | "pause" | "over";
-/** the raiders: drone = fighter, crab = interceptor, beetle = bomber, queen = the flagship */
-type Kind = "drone" | "crab" | "beetle" | "queen";
+type State = "title" | "play" | "pause" | "over" | "upgrade";
+/**
+ * the raiders: drone = fighter, crab = interceptor, beetle = bomber, wasp = swarmer (dives in packs, zigzagging),
+ * lancer = sniper (fast lance bolts), layer = mine layer (mines that burst into rings);
+ * the bosses: queen = the flagship, carrier = the hangar ship, dread = the laser cruiser, twin = the twin destroyers
+ */
+type Small = "drone" | "crab" | "beetle" | "wasp" | "lancer" | "layer";
+type BossKind = "queen" | "carrier" | "dread" | "twin";
+type Kind = Small | BossKind;
 type PowerKind = "weapon" | "shield" | "life";
 type Glow = "red" | "amber" | "fire" | "ice" | "white" | "yellow";
 
@@ -47,16 +53,20 @@ type Glow = "red" | "amber" | "fire" | "ice" | "white" | "yellow";
 const HUD = "#ffb347";
 /** the fireball of an explosion, and the colour of the hull fragments flying off */
 const BLAST = "#ffb066";
-const DEBRIS: Record<Kind | "player", string> = { drone: "#8f959f", crab: "#8f959f", beetle: "#6c727c", queen: "#8f959f", player: "#d9d3c5" };
+const DEBRIS: Record<Kind | "player", string> = {
+  drone: "#8f959f",
+  crab: "#8f959f",
+  beetle: "#6c727c",
+  wasp: "#8f959f",
+  lancer: "#8f959f",
+  layer: "#6c727c",
+  queen: "#8f959f",
+  carrier: "#7a808a",
+  dread: "#8f959f",
+  twin: "#8f959f",
+  player: "#d9d3c5",
+};
 const POWER_COLOR: Record<PowerKind, string> = { weapon: HUD, shield: "#8ec9ff", life: "#ff5a4a" };
-/** where fires break out on the flagship when it is badly hit (from its centre) */
-const FIRES: [number, number][] = [
-  [-22, -38],
-  [18, -8],
-  [-58, 32],
-  [28, -60],
-  [62, 28],
-];
 /** where the engines glow at the back of each raider (x, y, size; the sprites face down) */
 const ENGINE_SPOTS: Record<Kind, [number, number, number][]> = {
   drone: [[0, -21, 0.5]],
@@ -78,12 +88,80 @@ const ENGINE_SPOTS: Record<Kind, [number, number, number][]> = {
     [-45, -78, 0.85],
     [45, -78, 0.85],
   ],
+  wasp: [[0, -13, 0.36]],
+  lancer: [[0, -27, 0.42]],
+  layer: [
+    [-3.4, -23, 0.36],
+    [3.4, -23, 0.36],
+  ],
+  carrier: [
+    [-84, -50, 0.7],
+    [-66, -50, 0.7],
+    [66, -50, 0.7],
+    [84, -50, 0.7],
+    [-20, -56, 0.8],
+    [0, -56, 0.8],
+    [20, -56, 0.8],
+  ],
+  dread: [
+    [-12, -91, 0.75],
+    [12, -91, 0.75],
+    [-38, -66, 0.6],
+    [38, -66, 0.6],
+  ],
+  twin: [
+    [-10, -44, 0.6],
+    [10, -44, 0.6],
+  ],
 };
-const STAR_TINTS = ["#ffffff", "#d6e4ff", "#ffe8cc", "#e0d2ff", "#c8f7ff"];
-const ENEMY: Record<Exclude<Kind, "queen">, { hp: number; r: number; value: number }> = {
+/** star colours by temperature, as a camera sees them: mostly white, some blue-white, some yellow and orange */
+const STAR_TINTS = ["#ffffff", "#fbf8f2", "#f4f6ff", "#dfe7ff", "#cdd9ff", "#fff1dc", "#ffe2c0", "#ffd1a0"];
+const ENEMY: Record<Small, { hp: number; r: number; value: number }> = {
   drone: { hp: 1, r: 15, value: 100 },
   crab: { hp: 3, r: 18, value: 250 },
   beetle: { hp: 7, r: 23, value: 600 },
+  wasp: { hp: 1, r: 12, value: 150 },
+  lancer: { hp: 2, r: 15, value: 350 },
+  layer: { hp: 5, r: 21, value: 450 },
+};
+
+/**
+ * The bosses, one every fifth wave, in turn. hp grows with every boss beaten; (rx, ry) is the hit ellipse; `top` is
+ * how far down it comes; `fires` are where fires break out on it when it is badly hit (from its centre).
+ */
+const BOSS: Record<BossKind, { name: string; hp: number; hpPer: number; rx: number; ry: number; value: number; top: number; fires: [number, number][] }> = {
+  queen: { name: "Flaggschiff", hp: 220, hpPer: 140, rx: 88, ry: 64, value: 5000, top: 200, fires: [[-22, -38], [18, -8], [-58, 32], [28, -60], [62, 28]] },
+  carrier: { name: "Trägerschiff", hp: 260, hpPer: 150, rx: 108, ry: 48, value: 6000, top: 170, fires: [[-70, -10], [40, -24], [-20, 20], [86, 10], [0, -40]] },
+  dread: { name: "Lanzenkreuzer", hp: 280, hpPer: 160, rx: 62, ry: 80, value: 7000, top: 190, fires: [[-14, -40], [20, 0], [-30, 34], [30, 40], [0, -70]] },
+  twin: { name: "Zwillinge", hp: 150, hpPer: 80, rx: 50, ry: 44, value: 4000, top: 230, fires: [[-20, -10], [22, 8], [0, -30]] },
+};
+const BOSS_ORDER: BossKind[] = ["queen", "carrier", "dread", "twin"];
+const isBoss = (k: Kind): k is BossKind => k in BOSS;
+/** the banner's line in the wave a new raider first joins */
+const NEW_FOES: Record<number, string> = { 4: "Neu: Schwärmer", 6: "Neu: Scharfschützen", 7: "Neu: Minenleger" };
+/**
+ * The upgrades you choose yourself (one of three offered after waves 2 and 7 of every five, and after each boss);
+ * they stay for the whole round. `max`: how often each can be taken.
+ */
+type UpgradeKind = "rapid" | "heavy" | "pierce" | "side" | "missile" | "shield" | "life";
+const UPGRADES: Record<UpgradeKind, { name: string; text: (lvl: number) => string; max: number }> = {
+  rapid: { name: "Schnellfeuer", text: () => "Die Kanonen feuern 15 % schneller.", max: 3 },
+  heavy: { name: "Schwere Bolzen", text: () => "Jeder Schuss macht 1 Schaden mehr.", max: 2 },
+  pierce: { name: "Durchschlag", text: (l) => `Schüsse fliegen durch ${l + 1} Gegner hindurch.`, max: 2 },
+  side: { name: "Seitenkanonen", text: (l) => (l ? "Zwei weitere Kanonen schießen schräg nach außen." : "Zwei Kanonen schießen schräg nach außen."), max: 2 },
+  missile: { name: "Zielsuchraketen", text: (l) => (l ? "Die Raketen starten öfter." : "Alle paar Sekunden zwei Raketen, die Gegner verfolgen."), max: 3 },
+  shield: { name: "Schildgenerator", text: () => "Jede Welle beginnt mit 4 s Schild; Schilde halten 4 s länger.", max: 2 },
+  life: { name: "Reserveschiff", text: () => "Ein Extraleben, sofort.", max: 9 },
+};
+const ROMAN = ["", "I", "II", "III"];
+/** how far through a dive each kind fires (one shot per mark) */
+const DIVE_SHOTS: Record<Small, number[]> = {
+  drone: [0.2],
+  crab: [0.2, 0.42],
+  beetle: [0.2, 0.42],
+  wasp: [],
+  lancer: [0.16, 0.24, 0.32],
+  layer: [0.25, 0.5],
 };
 
 interface Vec {
@@ -140,6 +218,24 @@ interface Bullet {
   /** (drawn turned along its flight) */
   sprite: Sprite;
   dead: boolean;
+  /** a mine: slows down, then bursts into a ring of bolts when this runs out */
+  fuse?: number;
+  /** yours: how many more enemies it may fly through, and the ones it has hit already */
+  pierce?: number;
+  hitSet?: Enemy[];
+  /** a homing missile of yours */
+  homing?: boolean;
+}
+
+/** a laser of the lance cruiser: first a thin warning line, then the beam itself (straight down from its emitter) */
+interface Beam {
+  owner: Enemy;
+  /** where the emitter is on the ship (from its centre) */
+  ox: number;
+  oy: number;
+  warn: number;
+  on: number;
+  w: number;
 }
 
 interface Particle {
@@ -689,6 +785,309 @@ function drawBeetle(ctx: CanvasRenderingContext2D) {
 }
 
 /**
+ * The swarmer (seen from above, nose down): a small dart between two forward-swept stinger blades; fast, unarmed,
+ * it dives in packs and zigzags.
+ */
+function drawWasp(ctx: CanvasRenderingContext2D) {
+  ctx.lineJoin = "round";
+  for (const s of [-1, 1]) {
+    const blade = () => poly(ctx, [[s * 4, -6], [s * 15, -2], [s * 13, 13], [s * 9, 4], [s * 4, 3]]);
+    part(ctx, blade, paint(ctx, s * 4, 0, s * 15, 0, RAIDER_DARK), { box: [s > 0 ? 3 : -16, -7, s > 0 ? 16 : -3, 14], clean: 13, soot: -6, seed: 81 + s });
+    band(ctx, blade, PALE_BAND, s > 0 ? 11 : -14, -4, 3, 20);
+  }
+  const body = () => sym(ctx, [[0, 15], [3, 9], [5, -4], [4, -10], [2, -12]]);
+  part(ctx, body, paint(ctx, -5, 0, 5, 0, RAIDER), { box: [-6, -13, 6, 16], clean: 10, soot: -12, seed: 85 });
+  const canopy = () => poly(ctx, [[0, 9], [2, 4], [0, -1], [-2, 4]]);
+  glass(ctx, canopy, -2, -1, 2, 9);
+  lamp(ctx, "#7dff9a", () => ctx.fillRect(-1.6, 9.6, 3.2, 1));
+  ctx.fillStyle = "#15171b";
+  ctx.fillRect(-2.6, -13.5, 5.2, 2.4);
+}
+
+/**
+ * The sniper (seen from above, nose down): a long needle hull with a long gun through its nose, swept wings at the
+ * back, a scope of dark glass; fires fast lance bolts.
+ */
+function drawLancer(ctx: CanvasRenderingContext2D) {
+  ctx.lineJoin = "round";
+  barrel(ctx, 0, 14, 31, 2.6);
+  for (const s of [-1, 1]) {
+    const wing = () => poly(ctx, [[s * 4, -8], [s * 17, -20], [s * 18, -14], [s * 6, 6]]);
+    part(ctx, wing, paint(ctx, 0, -20, 0, 6, RAIDER), { box: [-19, -21, 19, 7], clean: 6, soot: -20, seed: 91 + s });
+    band(ctx, wing, PALE_BAND, s > 0 ? 14 : -18, -22, 4, 12);
+    const fin = () => poly(ctx, [[s * 3.5, 4], [s * 8, 10], [s * 4, 14]]);
+    part(ctx, fin, paint(ctx, s * 3, 0, s * 8, 0, RAIDER_DARK));
+  }
+  const body = () => sym(ctx, [[0, 18], [2.6, 14], [4.6, 0], [5, -18], [3.6, -25]]);
+  part(ctx, body, paint(ctx, -5, 0, 5, 0, RAIDER), { box: [-6, -26, 6, 19], clean: 14, soot: -25, seed: 95 });
+  ctx.fillStyle = paint(ctx, -1.2, 0, 1.2, 0, RAIDER_DARK);
+  ctx.fillRect(-1.2, -22, 2.4, 14);
+  lines(ctx, [[-4.6, -6, 4.6, -6], [-3.4, 8, 3.4, 8]], SEAM, 0.6);
+  const canopy = () => poly(ctx, [[0, 13], [2, 8], [1.6, -1], [-1.6, -1], [-2, 8]]);
+  glass(ctx, canopy, -2, -1, 2, 13);
+  lamp(ctx, "#7dff9a", () => ctx.fillRect(-1.4, 13.2, 2.8, 1));
+  ctx.fillStyle = "#15171b";
+  ctx.fillRect(-3, -27, 6, 2.6);
+}
+
+/**
+ * The mine layer (seen from above, nose down): a round hull between two pods, each with a rack of three mines
+ * (their green fuses glowing), a short engine block behind.
+ */
+function drawLayer(ctx: CanvasRenderingContext2D) {
+  ctx.lineJoin = "round";
+  for (const s of [-1, 1]) {
+    const x = s * 18;
+    ctx.fillStyle = "#23262c";
+    ctx.fillRect(s > 0 ? 10 : -14, -6, 4, 8);
+    const pod = () => {
+      rrect(ctx, x - 6, -18, 12, 34, 5);
+    };
+    part(ctx, pod, paint(ctx, x - 6, 0, x + 6, 0, RAIDER_DARK), { box: [x - 7, -19, x + 7, 17], clean: 16, soot: -18, seed: 101 + s });
+    band(ctx, pod, PALE_BAND, x - 7, 11, 14, 3);
+    for (const y of [-9, 0, 8]) {
+      ctx.fillStyle = "#121418";
+      ctx.beginPath();
+      ctx.arc(x, y, 3.4, 0, TAU);
+      ctx.fill();
+      lamp(ctx, "#7dff9a", () => {
+        ctx.beginPath();
+        ctx.arc(x, y, 1.1, 0, TAU);
+        ctx.fill();
+      }, 4);
+    }
+  }
+  const tail = () => poly(ctx, [[-7, -9], [7, -9], [6, -21], [-6, -21]]);
+  part(ctx, tail, paint(ctx, -7, 0, 7, 0, RAIDER_DARK));
+  const hull = () => {
+    ctx.beginPath();
+    ctx.arc(0, 0, 13, 0, TAU);
+  };
+  part(ctx, hull, paint(ctx, -13, 0, 13, 0, RAIDER), { box: [-14, -14, 14, 14], clean: 12, soot: -13, seed: 105 });
+  lines(ctx, [[-12, -3, 12, -3], [0, -13, 0, -3]], SEAM, 0.6);
+  const canopy = () => {
+    ctx.beginPath();
+    ctx.ellipse(0, 5, 5, 4, 0, 0, TAU);
+  };
+  glass(ctx, canopy, -4, 1, 4, 9);
+  lamp(ctx, "#7dff9a", () => ctx.fillRect(-2.6, 9.8, 5.2, 1.2));
+  ctx.fillStyle = "#15171b";
+  for (const s of [-1, 1]) ctx.fillRect(s * 3.4 - 2.4, -23, 4.8, 2.6);
+}
+
+/**
+ * The carrier (seen from above, nose down): a broad flat deck with three lit hangar bays in front, out of which
+ * swarmers launch; a command block, point-defence turrets, engine pods at the back corners.
+ */
+function drawCarrier(ctx: CanvasRenderingContext2D) {
+  ctx.lineJoin = "round";
+  for (const s of [-1, 1]) {
+    const x = s * 75;
+    const pod = () => {
+      rrect(ctx, x - 17, -52, 34, 26, 6);
+    };
+    part(ctx, pod, paint(ctx, x - 17, 0, x + 17, 0, RAIDER_DARK), { box: [x - 18, -53, x + 18, -25], clean: -26, soot: -52, seed: 111 + s });
+    ctx.fillStyle = "#121317";
+    ctx.fillRect(x - 14, -54, 10, 3);
+    ctx.fillRect(x + 4, -54, 10, 3);
+  }
+  ctx.fillStyle = paint(ctx, -30, 0, 30, 0, RAIDER_DARK);
+  ctx.fillRect(-30, -56, 60, 14);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.9;
+  ctx.strokeRect(-30, -56, 60, 14);
+  for (const x of [-20, 0, 20]) {
+    ctx.fillStyle = "#101115";
+    ctx.beginPath();
+    ctx.arc(x, -56, 4.4, 0, Math.PI);
+    ctx.fill();
+  }
+  const deck = () => sym(ctx, [[0, 48], [64, 48], [100, 30], [108, 8], [104, -30], [90, -44], [0, -44]]);
+  part(ctx, deck, paint(ctx, 0, -44, 0, 48, RAIDER), { box: [-109, -45, 109, 49], clean: 40, soot: -44, seed: 117 });
+  band(ctx, deck, PALE_BAND, -110, -6, 220, 4);
+  lines(ctx, [[-76, -44, -76, 44], [76, -44, 76, 44], [-104, -20, 104, -20], [-36, -44, -36, 18], [36, -44, 36, 18]], SEAM, 0.8);
+  for (const x of [-56, 0, 56]) {
+    ctx.fillStyle = "#0b0c0f";
+    ctx.fillRect(x - 17, 22, 34, 26);
+    const g = ctx.createLinearGradient(0, 22, 0, 48);
+    g.addColorStop(0, "rgba(125,255,154,0)");
+    g.addColorStop(1, "rgba(125,255,154,0.35)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x - 17, 22, 34, 26);
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(x - 17, 22, 34, 26);
+    lamp(ctx, "#8dffc0", () => {
+      for (let i = 0; i < 5; i++) ctx.fillRect(x - 15 + i * 7.2, 46.5, 2.4, 1.2);
+    }, 5);
+    lines(ctx, [[x - 10, 2, x - 10, 21], [x + 10, 2, x + 10, 21]], "rgba(220,226,234,0.25)", 0.6);
+  }
+  const island = () => poly(ctx, [[-14, -38], [14, -38], [14, -10], [-14, -10]]);
+  part(ctx, island, paint(ctx, -14, 0, 14, 0, RAIDER), { box: [-15, -39, 15, -9], clean: -10, soot: -38, seed: 121 });
+  lamp(ctx, "#bfe2ff", () => ctx.fillRect(-11, -16, 22, 1.4), 5);
+  for (const [tx, ty] of CARRIER_GUNS) {
+    barrel(ctx, tx - 1.5, ty, ty + 12, 1.6);
+    barrel(ctx, tx + 1.5, ty, ty + 12, 1.6);
+    ctx.fillStyle = metal(ctx, tx - 5, 0, tx + 5, 0, GUNMETAL);
+    ctx.beginPath();
+    ctx.arc(tx, ty, 5, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  }
+  ctx.fillStyle = "rgba(190,225,255,0.85)";
+  let seed = 7;
+  for (const s of [-1, 1]) {
+    for (let y = -38; y < 20; y += 4.2) {
+      seed = (seed * 16807) % 2147483647;
+      if (seed % 4) ctx.fillRect(s * 97 - 0.6, y, 1.2, 1.8);
+    }
+  }
+}
+/** the carrier's point-defence turrets (from its centre) */
+const CARRIER_GUNS: [number, number][] = [
+  [-88, -4],
+  [88, -4],
+  [-48, -30],
+  [48, -30],
+];
+/** the carrier's hangar bays (x from its centre; they open at y +48) */
+const CARRIER_BAYS = [-56, 0, 56];
+
+/**
+ * The lance cruiser (seen from above, nose down): a narrow hull with a lit spine between two long prongs that
+ * reach forward, a laser emitter at the tip of each; swept wings with engines at the back.
+ */
+function drawDread(ctx: CanvasRenderingContext2D) {
+  ctx.lineJoin = "round";
+  for (const s of [-1, 1]) {
+    const wing = () => poly(ctx, [[s * 16, -70], [s * 68, -56], [s * 74, -40], [s * 20, -10]]);
+    part(ctx, wing, paint(ctx, 0, -70, 0, -10, RAIDER_DARK), { box: [s > 0 ? 15 : -75, -71, s > 0 ? 75 : -15, -9], clean: -10, soot: -70, seed: 131 + s });
+    band(ctx, wing, PALE_BAND, s > 0 ? 60 : -76, -70, 16, 40);
+    const x = s * 38;
+    const eng = () => {
+      rrect(ctx, x - 7, -64, 14, 26, 4);
+    };
+    part(ctx, eng, paint(ctx, x - 7, 0, x + 7, 0, RAIDER_DARK));
+    ctx.fillStyle = "#121317";
+    ctx.fillRect(x - 5, -66, 10, 3);
+  }
+  for (const s of [-1, 1]) {
+    const x = s * 30;
+    const prong = () => poly(ctx, [[x - s * 8, -20], [x + s * 10, -14], [x + s * 9, 70], [x + s * 3, 86], [x - s * 4, 86], [x - s * 8, 66]]);
+    part(ctx, prong, paint(ctx, x - 9, 0, x + 10, 0, RAIDER), { box: [x - 11, -21, x + 11, 87], clean: 86, soot: -20, seed: 137 + s });
+    band(ctx, prong, PALE_BAND, x - 11, 50, 22, 4);
+    lines(ctx, [[x - 8, 10, x + 10, 10], [x - 8, 36, x + 10, 36]], SEAM, 0.8);
+    ctx.fillStyle = "#16181d";
+    for (let y = -6; y < 60; y += 9) ctx.fillRect(s > 0 ? x - 8 : x + 4, y, 4, 5);
+    ctx.fillStyle = "#0e1014";
+    ctx.beginPath();
+    ctx.arc(x - s * 0.5, 84, 6, 0, TAU);
+    ctx.fill();
+    lamp(ctx, "#8dffc0", () => {
+      ctx.beginPath();
+      ctx.arc(x - s * 0.5, 84, 2.6, 0, TAU);
+      ctx.fill();
+    }, 10);
+  }
+  const hull = () => sym(ctx, [[0, 52], [10, 40], [18, 0], [20, -60], [14, -86], [0, -90]]);
+  part(ctx, hull, paint(ctx, -20, 0, 20, 0, RAIDER), { box: [-21, -91, 21, 53], clean: 52, soot: -90, seed: 141 });
+  band(ctx, hull, PALE_BAND, -22, -46, 44, 5);
+  ctx.fillStyle = "#121317";
+  ctx.fillRect(-18, -91, 12, 4);
+  ctx.fillRect(6, -91, 12, 4);
+  ctx.fillStyle = paint(ctx, -6, 0, 6, 0, RAIDER_DARK);
+  ctx.fillRect(-6, -80, 12, 98);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.8;
+  ctx.strokeRect(-6, -80, 12, 98);
+  ctx.fillStyle = "rgba(190,225,255,0.9)";
+  let seed = 3;
+  for (let y = -76; y < 14; y += 4.5) {
+    seed = (seed * 16807) % 2147483647;
+    if (seed % 5) ctx.fillRect(-3.6, y, 1.2, 1.8);
+    if (seed % 7) ctx.fillRect(2.4, y, 1.2, 1.8);
+  }
+  lines(ctx, [[-18, -30, -6, -30], [6, -30, 18, -30], [-17, 10, -6, 10], [6, 10, 17, 10]], SEAM, 0.8);
+  const bridge = () => poly(ctx, [[-10, 22], [10, 22], [7, 40], [-7, 40]]);
+  glass(ctx, bridge, -8, 22, 8, 40);
+  lamp(ctx, "#7dff9a", () => ctx.fillRect(-6, 41, 12, 1.4), 8);
+}
+/** where the lance cruiser's lasers come out (from its centre) */
+const DREAD_EMITTERS: [number, number][] = [
+  [-30, 88],
+  [30, 88],
+];
+
+/**
+ * One of the twin destroyers (seen from above, nose down): broad angular wings with a gun pod on each tip, two heavy
+ * cannons forward, a long canopy.
+ */
+function drawTwin(ctx: CanvasRenderingContext2D) {
+  ctx.lineJoin = "round";
+  for (const s of [-1, 1]) barrel(ctx, s * 14, 20, 50, 3.4);
+  for (const s of [-1, 1]) {
+    const wing = () => poly(ctx, [[s * 12, -30], [s * 52, -8], [s * 56, 14], [s * 44, 22], [s * 12, 18]]);
+    part(ctx, wing, paint(ctx, 0, -30, 0, 22, RAIDER), { box: [s > 0 ? 11 : -57, -31, s > 0 ? 57 : -11, 23], clean: 22, soot: -30, seed: 151 + s });
+    band(ctx, wing, PALE_BAND, s > 0 ? 40 : -58, -20, 18, 50);
+    lines(ctx, [[s * 24, -22, s * 24, 19], [s * 36, -15, s * 36, 20]], SEAM, 0.7);
+    barrel(ctx, s * 50, 14, 32, 2.2);
+    ctx.fillStyle = "#14161a";
+    ctx.beginPath();
+    ctx.arc(s * 50, 10, 4.5, 0, TAU);
+    ctx.fill();
+    lamp(ctx, "#7dff9a", () => {
+      ctx.beginPath();
+      ctx.arc(s * 50, 10, 1.8, 0, TAU);
+      ctx.fill();
+    }, 6);
+  }
+  const body = () => sym(ctx, [[0, 40], [10, 34], [16, 10], [16, -30], [12, -42]]);
+  part(ctx, body, paint(ctx, -16, 0, 16, 0, RAIDER), { box: [-17, -43, 17, 41], clean: 40, soot: -42, seed: 157 });
+  ctx.fillStyle = paint(ctx, -1.5, 0, 1.5, 0, RAIDER_DARK);
+  ctx.fillRect(-1.5, -40, 3, 28);
+  lines(ctx, [[-16, -8, 16, -8], [-12, 26, 12, 26]], SEAM, 0.7);
+  const canopy = () => sym(ctx, [[0, 30], [6, 24], [7, 10], [4, 4]]);
+  glass(ctx, canopy, -6, 4, 6, 30);
+  lamp(ctx, "#7dff9a", () => ctx.fillRect(-4, 31, 8, 1.4), 8);
+  ctx.fillStyle = "#121317";
+  ctx.fillRect(-16, -46, 12, 4);
+  ctx.fillRect(4, -46, 12, 4);
+}
+
+/** a mine: a dark sphere with spikes and a green fuse */
+function mineSprite(res: number) {
+  return makeSprite(30, 30, res, (ctx) => {
+    ctx.strokeStyle = "#9aa4b5";
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * TAU;
+      ctx.moveTo(Math.cos(a) * 6, Math.sin(a) * 6);
+      ctx.lineTo(Math.cos(a) * 10.5, Math.sin(a) * 10.5);
+    }
+    ctx.stroke();
+    const g = ctx.createRadialGradient(-2, -2, 1, 0, 0, 7.5);
+    g.addColorStop(0, "#6a7382");
+    g.addColorStop(1, "#14171d");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.5, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    lamp(ctx, "#8dff6a", () => {
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.6, 0, TAU);
+      ctx.fill();
+    }, 8);
+  });
+}
+
+/**
  * The flagship (a raider cruiser seen from above, nose down): a long block hull behind a wide front bar with a gun
  * pod at each end, decks stepping up to a command tower, trenches with rows of cold windows, engines at the back.
  * (The big gun turret in the middle is drawn live, it follows the player.)
@@ -894,53 +1293,148 @@ function needleSprite(res: number, color: string) {
   });
 }
 
-/** a distant planet for the background (light and dark as 6-digit hex) */
-function planetSprite(res: number, r: number, light: string, dark: string, ring: string | null) {
-  const size = r * (ring ? 3.8 : 2.8);
-  return makeSprite(size, size, res, (ctx) => {
-    const tilt = -0.38;
-    const ringArc = (from: number, to: number) => {
-      ctx.save();
-      ctx.rotate(tilt);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, r * 1.75, r * 0.42, 0, from, to);
-      ctx.restore();
-      ctx.strokeStyle = ring!;
-      ctx.lineWidth = r * 0.1;
-      ctx.stroke();
-    };
-    if (ring) ringArc(Math.PI, TAU);
-    const haze = ctx.createRadialGradient(0, 0, r * 0.9, 0, 0, r * 1.35);
-    haze.addColorStop(0, light + "44");
-    haze.addColorStop(1, light + "00");
-    ctx.fillStyle = haze;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 1.35, 0, TAU);
-    ctx.fill();
-    const body = ctx.createRadialGradient(-r * 0.4, -r * 0.4, r * 0.1, 0, 0, r);
-    body.addColorStop(0, light);
-    body.addColorStop(1, dark);
-    ctx.fillStyle = body;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, TAU);
-    ctx.fill();
-    ctx.save();
-    ctx.clip();
-    ctx.rotate(tilt * 0.6);
-    for (let i = -4; i <= 4; i++) {
-      ctx.fillStyle = i % 2 ? "rgba(255,255,255,0.07)" : "rgba(0,0,20,0.14)";
-      ctx.fillRect(-r * 1.3, i * r * 0.22, r * 2.6, r * 0.11);
+/**
+ * A distant planet for the background, as a probe photographs it: traced per pixel on a sphere, with cloud bands
+ * along the latitudes, torn by turbulence, a soft terminator, limb darkening and a thin lit haze at the edge; ringed
+ * ones get rings of many ringlets with gaps, the planet's shadow on the rings and the rings' shadow on the planet.
+ * (r: radius in css px; colours as 0..1 rgb; the bands from dark belts to bright zones)
+ */
+function planetSprite(
+  res: number,
+  look: { r: number; seed: number; bands: number[][]; freq: number; turb: number; ring: number[] | null; haze: number[]; storm?: boolean },
+) {
+  const { r, bands, ring, haze } = look;
+  const ext = ring ? 2.35 : 1.1;
+  const size = 2 * r * ext;
+  const img = document.createElement("canvas");
+  const n = Math.max(8, Math.ceil(size * res));
+  img.width = n;
+  img.height = n;
+  const ctx = img.getContext("2d")!;
+  const data = ctx.createImageData(n, n);
+  const px = data.data;
+  const fbm = makeFbm(look.seed, 5);
+  const fine = makeFbm(look.seed + 11, 4);
+  // (the spin axis tilted in the picture and toward us; the sun to the upper left, a little behind the planet)
+  const tilt = -0.38;
+  const ct = Math.cos(tilt);
+  const st = Math.sin(tilt);
+  const so = Math.sin(0.3);
+  const co = Math.cos(0.3);
+  const ax = 0;
+  const ay = -co;
+  const az = so;
+  const l0 = Math.hypot(-0.8, -0.34, 0.5);
+  const lx0 = -0.8 / l0;
+  const ly0 = -0.34 / l0;
+  const Lx = lx0 * ct + ly0 * st;
+  const Ly = -lx0 * st + ly0 * ct;
+  const Lz = 0.5 / l0;
+  const Lax = Lx * ax + Ly * ay + Lz * az;
+  const ringAt = (q: number) => {
+    if (!ring || q < 1.24 || q > 2.28) return 0;
+    let o = q < 1.52 ? 0.14 + 0.5 * (q - 1.24) : q < 1.95 ? 0.8 : q < 2.02 ? 0.05 : 0.55;
+    if (q > 2.18 && q < 2.195) o *= 0.15;
+    o *= 0.65 + 0.5 * fine(q * 42, 3.3);
+    return o * smoothstep(1.24, 1.28, q) * (1 - smoothstep(2.24, 2.28, q));
+  };
+  const nb = bands.length - 1;
+  const expo = 0.78;
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const X = ((i + 0.5) / res - size / 2) / r;
+      const Y = ((j + 0.5) / res - size / 2) / r;
+      const xr = X * ct + Y * st;
+      const yr = -X * st + Y * ct;
+      const d2 = xr * xr + yr * yr;
+      let R = 0;
+      let G = 0;
+      let B = 0;
+      let A = 0;
+      let zs = -1;
+      if (d2 < 1) {
+        zs = Math.sqrt(1 - d2);
+        const sinLat = xr * ax + yr * ay + zs * az;
+        const lat = Math.asin(clamp(sinLat, -1, 1));
+        const lon = Math.atan2(xr, yr * so + zs * co);
+        // bands: an irregular profile along the latitude, torn by turbulence
+        const tq = lat * look.freq + look.turb * (fbm(lon * 2.4 + 3, lat * 9) - 0.5);
+        const t = clamp((fbm(tq, 1.7) - 0.28) / 0.44, 0, 1) * nb;
+        const k = Math.min(nb - 1, Math.floor(t));
+        const f = t - k;
+        let cr = bands[k][0] + (bands[k + 1][0] - bands[k][0]) * f;
+        let cg = bands[k][1] + (bands[k + 1][1] - bands[k][1]) * f;
+        let cb = bands[k][2] + (bands[k + 1][2] - bands[k][2]) * f;
+        const eddy = 0.88 + 0.24 * fine(lon * 9 + lat * 3, lat * 30);
+        if (look.storm) {
+          // a great oval storm in the southern belts
+          const e = ((lon - 0.42) / 0.24) ** 2 + ((lat + 0.36) / 0.085) ** 2;
+          if (e < 2) {
+            const s = 1 - smoothstep(0.5, 1.1, e);
+            const rim = Math.exp(-(((e - 1.15) / 0.25) ** 2)) * 0.25;
+            cr += (0.8 - cr) * s + rim;
+            cg += (0.47 - cg) * s + rim;
+            cb += (0.34 - cb) * s + rim * 0.9;
+          }
+        }
+        const pole = smoothstep(0.85, 1.35, Math.abs(lat));
+        const grey = (cr + cg + cb) / 3;
+        cr = (cr + (grey - cr) * pole * 0.5) * (1 - 0.3 * pole) * eddy;
+        cg = (cg + (grey - cg) * pole * 0.5) * (1 - 0.3 * pole) * eddy;
+        cb = (cb + (grey - cb) * pole * 0.5) * (1 - 0.3 * pole) * eddy;
+        // light: a soft terminator, limb darkening (Minnaert), the rings' shadow
+        const ndl = xr * Lx + yr * Ly + zs * Lz;
+        let shade = smoothstep(-0.06, 0.14, ndl) * Math.pow(Math.max(ndl, 0.001), 0.85) * Math.pow(zs + 0.04, -0.12);
+        if (ring && Math.abs(Lax) > 1e-3) {
+          const tt = -sinLat / Lax;
+          if (tt > 0) shade *= 1 - 0.85 * ringAt(Math.hypot(xr + tt * Lx, yr + tt * Ly, zs + tt * Lz));
+        }
+        const rim = Math.pow(1 - zs, 3) * smoothstep(-0.15, 0.4, ndl) * 0.45;
+        R = cr * shade * expo + haze[0] * rim;
+        G = cg * shade * expo + haze[1] * rim;
+        B = cb * shade * expo + haze[2] * rim;
+        A = clamp((1 - Math.sqrt(d2)) * r * res, 0, 1);
+        R *= A;
+        G *= A;
+        B *= A;
+      }
+      // the thin atmosphere just beyond the limb, on the lit side
+      const dd = Math.sqrt(d2);
+      if (dd > 0.98 && dd < 1.06) {
+        const a = Math.pow(1 - Math.abs(dd - 1.0) / 0.06, 2) * smoothstep(-0.1, 0.6, (xr * Lx + yr * Ly) / dd) * 0.3;
+        R += haze[0] * a * (1 - A);
+        G += haze[1] * a * (1 - A);
+        B += haze[2] * a * (1 - A);
+        A += a * (1 - A);
+      }
+      if (ring) {
+        const b = yr / so;
+        const zr = b * co;
+        const q = Math.hypot(xr, b);
+        const o = ringAt(q);
+        if (o > 0 && (d2 >= 1 || zr > zs)) {
+          // the planet's shadow across the rings
+          const pl = xr * Lx + yr * Ly + zr * Lz;
+          const far = xr * xr + yr * yr + zr * zr - pl * pl;
+          const shadow = pl < 0 ? 1 - smoothstep(0.9, 1.02, far) : 0;
+          const lit = (0.45 + 0.55 * Math.abs(Lax)) * (1 - 0.94 * shadow) * expo * (0.85 + 0.3 * fine(q * 25, 1.1));
+          R = ring[0] * lit * o + R * (1 - o);
+          G = ring[1] * lit * o + G * (1 - o);
+          B = ring[2] * lit * o + B * (1 - o);
+          A = o + A * (1 - o);
+        }
+      }
+      if (A > 0.002) {
+        const p = (j * n + i) * 4;
+        px[p] = (R / A) * 255;
+        px[p + 1] = (G / A) * 255;
+        px[p + 2] = (B / A) * 255;
+        px[p + 3] = A * 255;
+      }
     }
-    ctx.restore();
-    const night = ctx.createLinearGradient(-r, -r, r, r);
-    night.addColorStop(0.42, "rgba(2,3,12,0)");
-    night.addColorStop(1, "rgba(2,3,12,0.88)");
-    ctx.fillStyle = night;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, TAU);
-    ctx.fill();
-    if (ring) ringArc(0, Math.PI);
-  });
+  }
+  ctx.putImageData(data, 0, 0);
+  return { img, w: size, h: size } as Sprite;
 }
 
 class Sprites {
@@ -954,6 +1448,9 @@ class Sprites {
   readonly enemyBolt: Sprite;
   readonly enemyBoltHeavy: Sprite;
   readonly needle: Sprite;
+  readonly lance: Sprite;
+  readonly mine: Sprite;
+  readonly missile: Sprite;
   readonly smoke: Sprite;
   readonly glow: Record<Glow, Sprite>;
 
@@ -964,14 +1461,17 @@ class Sprites {
       drone: makeSprite(44, 50, res, drawDrone),
       crab: makeSprite(60, 60, res, drawCrab),
       beetle: makeSprite(58, 70, res, drawBeetle),
+      wasp: makeSprite(36, 36, res, drawWasp),
+      lancer: makeSprite(42, 66, res, drawLancer),
+      layer: makeSprite(58, 56, res, drawLayer),
       queen: makeSprite(220, 180, res, drawQueen),
+      carrier: makeSprite(240, 130, res, drawCarrier),
+      dread: makeSprite(170, 200, res, drawDread),
+      twin: makeSprite(130, 110, res, drawTwin),
     };
-    this.white = {
-      drone: whiteOf(this.enemy.drone),
-      crab: whiteOf(this.enemy.crab),
-      beetle: whiteOf(this.enemy.beetle),
-      queen: whiteOf(this.enemy.queen),
-    };
+    const white = {} as Record<Kind, Sprite>;
+    for (const k of Object.keys(this.enemy) as Kind[]) white[k] = whiteOf(this.enemy[k]);
+    this.white = white;
     this.power = {
       weapon: makeSprite(36, 36, res, (c) => drawPowerUp(c, "weapon")),
       shield: makeSprite(36, 36, res, (c) => drawPowerUp(c, "shield")),
@@ -983,6 +1483,11 @@ class Sprites {
     this.enemyBolt = boltSprite(res, "70,255,110", 7, 16);
     this.enemyBoltHeavy = boltSprite(res, "120,255,140", 9, 20);
     this.needle = needleSprite(res, "#8dff6a");
+    // (the snipers' lance: long, thin and fast; the mine layers' mines)
+    this.lance = boltSprite(res, "170,255,90", 4, 38);
+    this.mine = mineSprite(res);
+    // (your homing missiles: short, fat and orange, with a trail of fire)
+    this.missile = boltSprite(res, "255,176,64", 8, 18);
     this.smoke = smokeSprite(res);
     this.glow = {
       red: glowDot(res, "#ff4a3a"),
@@ -998,7 +1503,7 @@ class Sprites {
 // ---------- the backdrop: the same sky as the site (Milky Way, a black hole), planets drifting by, moving stars ----------
 
 /** Smooth 2D value noise with a few octaves (seeded), for the band's star clouds and dust lanes. */
-function makeFbm(seed: number) {
+function makeFbm(seed: number, octaves = 4) {
   let s = seed;
   const r = () => {
     s = (s * 16807) % 2147483647;
@@ -1027,16 +1532,17 @@ function makeFbm(seed: number) {
     const d = val[perm[perm[X + 1] + Y + 1]];
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   };
+  const norm = 1 - Math.pow(0.5, octaves);
   return (x: number, y: number) => {
     let sum = 0;
     let amp = 0.5;
     let f = 1;
-    for (let o = 0; o < 4; o++) {
+    for (let o = 0; o < octaves; o++) {
       sum += amp * noise(x * f + o * 17.3, y * f - o * 9.1);
       f *= 2.03;
       amp *= 0.5;
     }
-    return sum / 0.9375;
+    return sum / norm;
   };
 }
 
@@ -1046,20 +1552,34 @@ const smoothstep = (a: number, b: number, x: number) => {
 };
 
 /**
- * The Milky Way across the screen, painted once (in device pixels): a soft glow with star clouds and dark dust
- * lanes at a quarter of the resolution, then thousands of small stars at half of it, crowding where the clouds are.
+ * The Milky Way across the screen as a long exposure records it, painted once (in device pixels): the unresolved
+ * glow of the band with star clouds, a warm core, dust lanes that dim and redden it, faint H-alpha (pink) and
+ * reflection (blue) nebulosity, at a fraction of the resolution; then tens of thousands of stars on top, each a
+ * small point-spread function, with brightnesses like a real star count (many faint, very few bright: those get a
+ * halo and four diffraction spikes) and colours by temperature, crowding where the clouds are; a few faint galaxies.
  */
-function paintMilkyWay(w: number, h: number) {
+function paintMilkyWay(w: number, h: number, dpr: number) {
   const portrait = h > w;
   const angle = portrait ? -1.05 : -0.42;
   const ca = Math.cos(angle);
   const sa = Math.sin(angle);
   const diag = Math.hypot(w, h);
-  const fbm = makeFbm(7);
-  const fbm2 = makeFbm(23);
+  const fbm = makeFbm(7, 5);
+  const fbm2 = makeFbm(23, 6);
+  const warp = makeFbm(41, 3);
+  const fbm3 = makeFbm(57, 3);
+  const broad = makeFbm(29, 4);
+  // (a fast seeded xorshift: the same sky every time)
+  let seed = 2463534242;
+  const rnd = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296;
+  };
 
-  // 1) the glow, at a quarter of the resolution
-  const qs = 6;
+  // 1) the glow, at a fraction of the resolution
+  const qs = Math.max(4, Math.round(3 * Math.min(dpr, 2)));
   const qw = Math.max(24, Math.ceil(w / qs));
   const qh = Math.max(24, Math.ceil(h / qs));
   const glow = document.createElement("canvas");
@@ -1068,168 +1588,312 @@ function paintMilkyWay(w: number, h: number) {
   const gctx = glow.getContext("2d")!;
   const img = gctx.createImageData(qw, qh);
   const density = new Float32Array(qw * qh);
-  const bw = 0.06 * diag;
+  const bw = 0.07 * diag;
   const coreAlong = 0.2 * diag;
+  const E = 52;
   for (let y = 0; y < qh; y++) {
     for (let x = 0; x < qw; x++) {
       const px = x * qs - w * 0.52;
       const py = y * qs - h * 0.5;
       const along = px * ca + py * sa;
       const across = -px * sa + py * ca;
-      const u = (along / diag) * 7;
-      const v = (across / diag) * 7;
-      const profile = Math.exp(-((across / bw) ** 2));
-      const thin = Math.exp(-((across / (0.45 * bw)) ** 2));
-      const core = Math.exp(-(((along - coreAlong) / (0.3 * diag)) ** 2)) * Math.exp(-((across / (1.5 * bw)) ** 2));
-      const clouds = fbm(u * 1.3, v * 2.6);
-      const starlight = profile * (0.2 + 0.8 * smoothstep(0.35, 0.75, clouds)) + core * 0.75;
-      const lanes = smoothstep(0.5, 0.7, fbm2(u * 2.4, v * 5)) * thin;
-      const rift = Math.exp(-(((across - 0.12 * bw) / (0.22 * bw)) ** 2)) * smoothstep(0.42, 0.62, fbm2(u * 0.9 + 4, v * 0.9));
-      const dust = Math.min(0.92, lanes * 0.85 + rift * 0.75);
-      const light = starlight * (1 - dust);
-      density[y * qw + x] = Math.min(1, light);
-      const warm = Math.min(1, core * 1.4);
-      const k = light * 32;
-      const pink = smoothstep(0.7, 0.88, fbm(u * 2 + 9, v * 2 - 3)) * profile * (1 - dust) * 9;
-      const base = 1 - y / qh;
+      const a = across / bw;
+      const top = 1 - y / qh;
       const i = (y * qw + x) * 4;
-      img.data[i] = 1 + base * 2 + k * (0.72 + 0.28 * warm) + pink;
-      img.data[i + 1] = 2 + base * 2 + k * 0.8 + pink * 0.18;
-      img.data[i + 2] = 5 + base * 6 + k * (1 - 0.42 * warm) + pink * 0.35;
+      const outer = Math.exp(-((a / 2.6) ** 2));
+      if (Math.abs(a) > 2.6) {
+        // (far from the band: only its faint outer glow)
+        const o = E * outer * 0.09;
+        img.data[i] = 2 + top + o * 0.86;
+        img.data[i + 1] = 2.5 + top * 1.2 + o * 0.89;
+        img.data[i + 2] = 5 + top * 2.5 + o;
+        img.data[i + 3] = 255;
+        density[y * qw + x] = outer * 0.09;
+        continue;
+      }
+      let u = (along / diag) * 7;
+      let v = (across / diag) * 7;
+      // (a warped domain: the clouds and lanes look torn and streaming, not like blobs)
+      const du = warp(u * 0.9, v * 1.4) - 0.5;
+      const dv = warp(u * 0.9 + 7.7, v * 1.4 - 3.1) - 0.5;
+      u += du * 0.9;
+      v += dv * 0.5;
+      const profile = Math.exp(-a * a);
+      const thin = Math.exp(-((a / 0.6) ** 2));
+      const c2 = (along - coreAlong) / (0.28 * diag);
+      const core = Math.exp(-c2 * c2) * Math.exp(-((a / 1.4) ** 2));
+      const clouds = fbm(u * 1.4, v * 2.8);
+      const grain = fbm3(u * 8, v * 11);
+      const light = profile * (0.1 + 0.9 * smoothstep(0.32, 0.8, clouds)) * (0.65 + 0.7 * grain) + core * 0.85 + outer * 0.09;
+      // dust: a great rift a little off the middle, patchy lanes and thin filaments
+      const ridge = 1 - Math.abs(2 * fbm2(u * 2.2, v * 4.4) - 1);
+      const filaments = smoothstep(0.8, 0.97, ridge) * profile * 0.8;
+      const lanes = smoothstep(0.5, 0.72, fbm2(u * 1.1 + 3, v * 2.4)) * thin * 1.3;
+      const rift = Math.exp(-(((a - 0.15) / 0.3) ** 2)) * smoothstep(0.38, 0.6, broad(u * 0.8 + 4, v * 0.8)) * 2;
+      const tau = filaments + lanes + rift;
+      // (dust dims blue more than red: the edges of the lanes turn brown)
+      const tr = Math.exp(-tau * 0.8);
+      const tg = Math.exp(-tau * 0.95);
+      const tb = Math.exp(-tau * 1.2);
+      const warm = Math.min(1, core * 1.3);
+      // starlight: a little bluish in the arms, cream toward the core
+      const sr = light * (0.86 + 0.14 * warm);
+      const sg = light * (0.89 - 0.03 * warm);
+      const sb = light * (1 - 0.36 * warm);
+      // emission (H-alpha) near the plane, in torn patches; reflection nebulosity, rarer
+      const ha = smoothstep(0.62, 0.86, fbm(u * 2.2 + 9, v * 2.6 - 3)) * Math.exp(-((a / 0.95) ** 2)) * (0.3 + 0.9 * grain) * 0.6 * Math.sqrt(tr);
+      const refl = smoothstep(0.66, 0.88, broad(u * 1.8 - 6, v * 2.2 + 2)) * profile * 0.2 * tb;
+      density[y * qw + x] = Math.min(1, light * tg);
+      const sparkle = (rnd() - 0.5) * light * 6;
+      img.data[i] = 2 + top + E * (sr * tr + ha + refl * 0.35) + sparkle;
+      img.data[i + 1] = 2.5 + top * 1.2 + E * (sg * tg + ha * 0.3 + refl * 0.55) + sparkle;
+      img.data[i + 2] = 5 + top * 2.5 + E * (sb * tb + ha * 0.42 + refl) + sparkle;
       img.data[i + 3] = 255;
     }
   }
   gctx.putImageData(img, 0, 0);
 
-  // 2) the stars, at half of the resolution, on top of the glow
-  const hw = Math.max(64, Math.ceil(w / 2));
-  const hh = Math.max(64, Math.ceil(h / 2));
+  // 2) the stars on top of the glow (at full resolution, or half of it on dense screens)
+  const ss = dpr >= 2 ? 2 : 1;
+  const k = dpr / ss;
+  const hw = Math.max(64, Math.ceil(w / ss));
+  const hh = Math.max(64, Math.ceil(h / ss));
   const sky = document.createElement("canvas");
   sky.width = hw;
   sky.height = hh;
   const sctx = sky.getContext("2d")!;
   sctx.imageSmoothingEnabled = true;
+  sctx.imageSmoothingQuality = "high";
   sctx.drawImage(glow, 0, 0, hw, hh);
   const data = sctx.getImageData(0, 0, hw, hh);
   const px = data.data;
-  const add = (x: number, y: number, r: number, g: number, b: number) => {
-    if (x < 0 || y < 0 || x >= hw || y >= hh) return;
-    const i = (y * hw + x) * 4;
-    px[i] = Math.min(255, px[i] + r);
-    px[i + 1] = Math.min(255, px[i + 1] + g);
-    px[i + 2] = Math.min(255, px[i + 2] + b);
-  };
+  const densityAt = (x: number, y: number) =>
+    density[Math.min(qh - 1, Math.floor((y * ss) / qs)) * qw + Math.min(qw - 1, Math.floor((x * ss) / qs))];
+  // (from hot to cool; most stars a camera records are white to yellowish)
   const tints = [
-    [0.8, 0.86, 1],
+    [0.7, 0.8, 1],
+    [0.84, 0.89, 1],
     [1, 1, 1],
-    [1, 0.93, 0.82],
-    [1, 0.82, 0.66],
+    [1, 0.97, 0.91],
+    [1, 0.91, 0.78],
+    [1, 0.82, 0.62],
+    [1, 0.72, 0.5],
   ];
-  const count = Math.round((hw * hh) / 50);
-  let seed = 99;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
+  const weights = [0.05, 0.13, 0.27, 0.23, 0.17, 0.11, 0.04];
+  const pickTint = () => {
+    let x = rnd();
+    for (let i = 0; i < weights.length; i++) {
+      x -= weights[i];
+      if (x <= 0) return tints[i];
+    }
+    return tints[2];
   };
+  const bright: { x: number; y: number; f: number; t: number[] }[] = [];
+  const count = Math.round((hw * hh) / 34);
   for (let n = 0, tries = 0; n < count && tries < count * 30; tries++) {
-    const x = Math.floor(rnd() * hw);
-    const y = Math.floor(rnd() * hh);
-    const d = density[Math.min(qh - 1, Math.floor((y * 2) / qs)) * qw + Math.min(qw - 1, Math.floor((x * 2) / qs))];
-    if (rnd() > 0.06 + d * 1.1) continue;
+    const x = rnd() * hw;
+    const y = rnd() * hh;
+    if (rnd() > 0.05 + densityAt(x, y) * 1.3) continue;
     n++;
-    const t = tints[Math.floor(rnd() * tints.length)];
-    const b = 14 + 200 * Math.pow(rnd(), 4.5);
-    add(x, y, b * t[0], b * t[1], b * t[2]);
-    if (b > 175) {
-      // the brighter ones get a little cross of light
-      const h2 = b * 0.35;
-      add(x + 1, y, h2 * t[0], h2 * t[1], h2 * t[2]);
-      add(x - 1, y, h2 * t[0], h2 * t[1], h2 * t[2]);
-      add(x, y + 1, h2 * t[0], h2 * t[1], h2 * t[2]);
-      add(x, y - 1, h2 * t[0], h2 * t[1], h2 * t[2]);
+    // flux: a power law, like real star counts
+    const f = Math.min(420, Math.pow(rnd(), -0.7));
+    const t0 = pickTint();
+    const sat = Math.min(1, 0.3 + f / 25);
+    const cr = 1 - sat * (1 - t0[0]);
+    const cg = 1 - sat * (1 - t0[1]);
+    const cb = 1 - sat * (1 - t0[2]);
+    const peak = 7 * f;
+    const sigma = (0.48 + 0.17 * Math.log(f)) * Math.max(1, k * 0.8);
+    const halo = f > 30 ? f * 0.05 : 0;
+    const hs = sigma * 3.2;
+    // (the many faint ones only need a 3×3 footprint)
+    const rad = f < 4 ? 1 : Math.ceil(halo ? hs * 2.4 : sigma * 2.6);
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    for (let dy = -rad; dy <= rad; dy++) {
+      const yy = iy + dy;
+      if (yy < 0 || yy >= hh) continue;
+      for (let dx = -rad; dx <= rad; dx++) {
+        const xx = ix + dx;
+        if (xx < 0 || xx >= hw) continue;
+        const ex = xx + 0.5 - x;
+        const ey = yy + 0.5 - y;
+        const d2 = ex * ex + ey * ey;
+        const v = peak * Math.exp(-d2 / (2 * sigma * sigma)) + halo * Math.exp(-d2 / (2 * hs * hs));
+        if (v < 0.5) continue;
+        const i = (yy * hw + xx) * 4;
+        px[i] += v * cr;
+        px[i + 1] += v * cg;
+        px[i + 2] += v * cb;
+      }
+    }
+    if (f > 110) bright.push({ x, y, f, t: t0 });
+  }
+  // a few faint, distant galaxies, away from the band
+  for (let g = 0, tries = 0; g < 9 && tries < 400; tries++) {
+    const x = rnd() * hw;
+    const y = rnd() * hh;
+    if (densityAt(x, y) > 0.2) continue;
+    g++;
+    const ga = (2 + rnd() * rnd() * 7) * k;
+    const gb = ga * (0.25 + 0.65 * rnd());
+    const th = rnd() * Math.PI;
+    const gc = Math.cos(th);
+    const gs = Math.sin(th);
+    const lum = 10 + rnd() * 16;
+    const rad = Math.ceil(ga * 2.4);
+    for (let dy = -rad; dy <= rad; dy++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        const xx = Math.floor(x) + dx;
+        const yy = Math.floor(y) + dy;
+        if (xx < 0 || yy < 0 || xx >= hw || yy >= hh) continue;
+        const ex = (dx * gc + dy * gs) / ga;
+        const ey = (-dx * gs + dy * gc) / gb;
+        const e = ex * ex + ey * ey;
+        const v = lum * (0.55 * Math.exp(-e * 1.4) + 0.9 * Math.exp(-e * 12));
+        if (v < 0.4) continue;
+        const i = (yy * hw + xx) * 4;
+        px[i] += v;
+        px[i + 1] += v * 0.92;
+        px[i + 2] += v * 0.8;
+      }
     }
   }
   sctx.putImageData(data, 0, 0);
+
+  // the brightest few: a soft halo and four thin diffraction spikes (all at the same angle, as from one telescope)
+  bright.sort((p, q) => q.f - p.f);
+  sctx.globalCompositeOperation = "lighter";
+  const spikeAngle = 0.32;
+  for (const s of bright.slice(0, 16)) {
+    const col = (a: number) => `rgba(${Math.round(255 * s.t[0])},${Math.round(255 * s.t[1])},${Math.round(255 * s.t[2])},${a.toFixed(3)})`;
+    const hr = (3 + Math.sqrt(s.f) * 0.7) * k;
+    const halo = sctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, hr);
+    halo.addColorStop(0, col(0.22));
+    halo.addColorStop(0.35, col(0.06));
+    halo.addColorStop(1, col(0));
+    sctx.fillStyle = halo;
+    sctx.fillRect(s.x - hr, s.y - hr, hr * 2, hr * 2);
+    const len = (5 + Math.sqrt(s.f) * 1.5) * k;
+    sctx.lineWidth = Math.max(0.6, 0.75 * k);
+    for (let q = 0; q < 2; q++) {
+      const th = spikeAngle + (q * Math.PI) / 2;
+      const dx = Math.cos(th) * len;
+      const dy = Math.sin(th) * len;
+      const g = sctx.createLinearGradient(s.x - dx, s.y - dy, s.x + dx, s.y + dy);
+      g.addColorStop(0, col(0));
+      g.addColorStop(0.42, col(0.18));
+      g.addColorStop(0.5, col(0.55));
+      g.addColorStop(0.58, col(0.18));
+      g.addColorStop(1, col(0));
+      sctx.strokeStyle = g;
+      sctx.beginPath();
+      sctx.moveTo(s.x - dx, s.y - dy);
+      sctx.lineTo(s.x + dx, s.y + dy);
+      sctx.stroke();
+    }
+  }
+  sctx.globalCompositeOperation = "source-over";
   return sky;
 }
 
-/** The inclined accretion disk, its far half (behind the hole) or its near half (in front of it). */
-function diskHalf(ctx: CanvasRenderingContext2D, r: number, half: "back" | "front") {
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(-8 * r, half === "back" ? -2 * r : 0, 16 * r, 2 * r);
-  ctx.clip();
-  const g = ctx.createLinearGradient(-7 * r, 0, 7 * r, 0);
-  g.addColorStop(0, "rgba(255,110,40,0)");
-  g.addColorStop(0.18, "rgba(255,160,80,0.75)");
-  g.addColorStop(0.42, "rgba(255,238,210,1)");
-  g.addColorStop(0.6, "rgba(255,205,150,0.9)");
-  g.addColorStop(0.82, "rgba(255,120,45,0.5)");
-  g.addColorStop(1, "rgba(255,90,30,0)");
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 7 * r, 1.15 * r, 0, 0, TAU);
-  ctx.ellipse(0, 0, 2 * r, 0.33 * r, 0, 0, TAU);
-  ctx.fill("evenodd");
-  // fine streaks along the orbits
-  ctx.lineWidth = r * 0.1;
-  for (let i = 0; i < 9; i++) {
-    const k = 2.25 + i * 0.52;
-    ctx.strokeStyle = i % 2 ? "rgba(255,255,255,0.16)" : "rgba(110,36,8,0.22)";
-    ctx.beginPath();
-    ctx.ellipse(0, 0, k * r, k * 0.165 * r, 0, 0, TAU);
-    ctx.stroke();
+/**
+ * The accretion disk's brightness at radius q (in shadow radii) for a line-of-sight velocity sign `los` (+1: coming
+ * toward us): a thin disk from the innermost stable orbit outward, hottest near its inner edge, Doppler-beamed
+ * (brighter and bluer where it comes toward us). Returns [intensity, Doppler factor].
+ */
+function diskHalf(q: number, los: number, out: number[]) {
+  const rin = 1.3;
+  const rout = 6.4;
+  if (q < rin || q > rout) {
+    out[0] = 0;
+    out[1] = 1;
+    return out;
   }
-  ctx.restore();
+  const x = rin / q;
+  const beta = 0.42 * Math.sqrt(x);
+  const g = Math.sqrt(1 - beta * beta) / (1 - beta * los);
+  out[0] = x * x * x * (1 - Math.sqrt(x)) * 13 * (1 - smoothstep(rout * 0.6, rout, q)) * g * g * g;
+  out[1] = g * Math.pow(x, 0.55);
+  return out;
 }
 
-/** A black hole: shadow, photon ring, the inclined disk and its far side bent over the top (r: shadow radius, px). */
+/**
+ * A black hole as a ray tracer shows it (r: shadow radius, px), traced per pixel with a cheap stand-in for the
+ * bending of light: the dark shadow, a thin disk seen nearly edge-on, Doppler-beamed so one side is brighter; the
+ * far side of the disk lensed up into an arc over the shadow (and thinly under it), and the sharp photon ring.
+ */
 function paintBlackHole(r: number) {
   const c = document.createElement("canvas");
   c.width = Math.ceil(r * 17);
   c.height = Math.ceil(r * 8);
   const ctx = c.getContext("2d")!;
-  ctx.translate(c.width / 2, c.height / 2);
-  // (a flat glow along the disk, fading out well inside the picture, so it shows no edge)
-  ctx.save();
-  ctx.scale(1, 0.45);
-  const halo = ctx.createRadialGradient(0, 0, r, 0, 0, r * 7.6);
-  halo.addColorStop(0, "rgba(255,170,90,0.18)");
-  halo.addColorStop(1, "rgba(255,120,40,0)");
-  ctx.fillStyle = halo;
-  ctx.fillRect(-c.width / 2, -c.height, c.width, c.height * 2);
-  ctx.restore();
-  diskHalf(ctx, r, "back");
-  // the far side of the disk, bent up over the shadow (and, fainter, under it)
-  ctx.lineCap = "round";
-  ctx.shadowColor = "rgba(255,170,80,0.9)";
-  ctx.shadowBlur = r * 0.9;
-  ctx.strokeStyle = "rgba(255,215,165,0.95)";
-  ctx.lineWidth = r * 0.42;
-  ctx.beginPath();
-  ctx.ellipse(0, -r * 0.04, r * 1.42, r * 1.34, 0, Math.PI * 1.03, Math.PI * 1.97);
-  ctx.stroke();
-  ctx.globalAlpha = 0.55;
-  ctx.lineWidth = r * 0.14;
-  ctx.beginPath();
-  ctx.ellipse(0, r * 0.05, r * 1.24, r * 1.18, 0, Math.PI * 0.08, Math.PI * 0.92);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-  // the shadow and the photon ring
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#000";
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, TAU);
-  ctx.fill();
-  ctx.shadowColor = "#ffd9a0";
-  ctx.shadowBlur = r * 0.5;
-  ctx.strokeStyle = "rgba(255,228,195,0.95)";
-  ctx.lineWidth = Math.max(1, r * 0.07);
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 1.06, 0, TAU);
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  diskHalf(ctx, r, "front");
+  const cw = c.width;
+  const chh = c.height;
+  const img = ctx.createImageData(cw, chh);
+  const px = img.data;
+  const fbm = makeFbm(31, 4);
+  const si = 0.16;
+  const ring = Math.max(0.022, 0.6 / r);
+  const tmp = [0, 0];
+  // colour by (Doppler-shifted) temperature: deep orange → cream → bluish white
+  const tint = (t: number, I: number, acc: number[]) => {
+    const u = clamp(t, 0, 1.4) / 1.4;
+    acc[0] += I * (0.95 + 0.05 * u);
+    acc[1] += I * (0.38 + 0.6 * u);
+    acc[2] += I * (0.12 + 0.86 * u * u);
+  };
+  const acc = [0, 0, 0];
+  for (let j = 0; j < chh; j++) {
+    for (let i = 0; i < cw; i++) {
+      const X = (i + 0.5 - cw / 2) / r;
+      const Y = (j + 0.5 - chh / 2) / r;
+      const R = Math.hypot(X, Y);
+      acc[0] = acc[1] = acc[2] = 0;
+      // the disk itself, its near half over the shadow, its far half hidden behind it
+      const b = Y / si;
+      const q = Math.hypot(X, b);
+      if (q > 1.2 && q < 6.5) {
+        const ang = Math.atan2(b, X);
+        const streak = 0.55 + 0.9 * fbm(q * 7 + Math.cos(ang) * 0.4, Math.sin(ang) * 1.6 + q * 0.5);
+        const vis = b > 0 ? 1 : smoothstep(1, 1 + 1.2 / r, R);
+        diskHalf(q, -X / q, tmp);
+        tint(tmp[1], tmp[0] * streak * vis, acc);
+      }
+      if (R > 1) {
+        const los = -X / R;
+        if (Y < 0) {
+          // the far side, bent up over the top
+          diskHalf(1.3 + (R - 1.06) / 0.085, los, tmp);
+          tint(tmp[1], tmp[0] * Math.pow(-Y / R, 0.5) * 1.8, acc);
+        } else {
+          // and, thinner, under the bottom
+          diskHalf(1.3 + (R - 1.03) / 0.08, los, tmp);
+          tint(tmp[1], tmp[0] * Math.pow(Y / R, 0.9) * 0.45, acc);
+        }
+        // the photon ring
+        const pr = Math.exp(-(((R - 1.02) / ring) ** 2)) * 0.7 * (1 + 0.45 * los);
+        tint(0.9 + 0.3 * los, pr, acc);
+      }
+      // scattered light around the disk (not inside the shadow: that stays black)
+      const e = (X / 4.2) ** 2 + (Y / 1.1) ** 2;
+      if (R > 1) tint(0.5, 0.05 * Math.exp(-e * 1.6), acc);
+      // a filmic curve
+      const cr = 1 - Math.exp(-acc[0] * 1.7);
+      const cg = 1 - Math.exp(-acc[1] * 1.7);
+      const cb = 1 - Math.exp(-acc[2] * 1.7);
+      const shadow = 1 - smoothstep(1 - 1 / r, 1, R);
+      const a = Math.max(shadow, cr, cg, cb);
+      if (a > 0.003) {
+        const p = (j * cw + i) * 4;
+        px[p] = (cr / a) * 255;
+        px[p + 1] = (cg / a) * 255;
+        px[p + 2] = (cb / a) * 255;
+        px[p + 3] = a * 255;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
   return c;
 }
 
@@ -1244,11 +1908,16 @@ class Backdrop {
     x: Math.random(),
     y: Math.random(),
     z: Math.pow(Math.random(), 1.7),
-    c: STAR_TINTS[Math.floor(Math.random() * STAR_TINTS.length)],
+    c: Math.floor(Math.random() * STAR_TINTS.length),
     tw: Math.random() * TAU,
   }));
+  /** the moving stars: small soft points (a point-spread function), one per tint */
+  private dots: HTMLCanvasElement[] = [];
   private built = "";
   private timer = 0;
+  private later: number[] = [];
+  private planetsRes = 0;
+  private holeScale = 1;
   /** 0 → 1: the painted sky fades in once it is ready */
   private fade = 0;
   private w = 1;
@@ -1267,17 +1936,73 @@ class Backdrop {
       const key = `${w}x${h}x${field.x}`;
       if (key === this.built) return;
       this.built = key;
-      this.sky = paintMilkyWay(w, h);
+      this.sky = paintMilkyWay(w, h, dpr);
       const side = field.x > 160 * dpr;
       const r = (side ? Math.min(22, field.x / dpr / 18) : 13) * dpr;
-      this.hole = paintBlackHole(r);
       this.holeAt = side ? { x: field.x / 2, y: h * 0.7 } : { x: w * 0.76, y: h * 0.2 };
-      this.planets = [
-        planetSprite(dpr, 64, "#d3a6ff", "#2a1150", "rgba(225,200,255,0.4)"),
-        planetSprite(dpr, 40, "#8fe8ff", "#0a3050", null),
-        planetSprite(dpr, 88, "#ffc08a", "#3c1408", "rgba(255,215,180,0.32)"),
+      // (the rest a moment later each, so no single task takes long: the black hole, at most ~26 px across its
+      // shadow and scaled up from there, then the planets)
+      this.later.forEach((t) => window.clearTimeout(t));
+      this.later = [
+        window.setTimeout(() => {
+          const rr = Math.min(r, 26);
+          this.hole = paintBlackHole(rr);
+          this.holeScale = r / rr;
+        }, 60),
       ];
+      if (this.planetsRes === Math.min(dpr, 2) && [0, 1, 2].every((i) => this.planets[i])) return;
+      // the planets (a ringed one, an ice giant, a banded giant with a storm), each a moment later
+      const res = Math.min(dpr, 2);
+      this.planetsRes = res;
+      this.planets = [];
+      const looks = [
+        {
+          r: 64,
+          seed: 5,
+          freq: 5,
+          turb: 0.3,
+          bands: [[0.56, 0.47, 0.33], [0.78, 0.67, 0.48], [0.88, 0.8, 0.6], [0.93, 0.87, 0.7], [0.97, 0.92, 0.78]],
+          ring: [0.86, 0.79, 0.66],
+          haze: [0.9, 0.82, 0.62],
+        },
+        {
+          r: 40,
+          seed: 9,
+          freq: 3.2,
+          turb: 0.6,
+          bands: [[0.13, 0.23, 0.52], [0.2, 0.35, 0.72], [0.27, 0.45, 0.84], [0.36, 0.56, 0.9], [0.8, 0.87, 0.97]],
+          ring: null,
+          haze: [0.45, 0.65, 1],
+        },
+        {
+          r: 88,
+          seed: 13,
+          freq: 8,
+          turb: 1.2,
+          bands: [[0.42, 0.28, 0.2], [0.62, 0.45, 0.32], [0.8, 0.66, 0.5], [0.92, 0.86, 0.75], [0.97, 0.94, 0.87]],
+          ring: null,
+          haze: [0.9, 0.85, 0.76],
+          storm: true,
+        },
+      ];
+      looks.forEach((look, i) => this.later.push(window.setTimeout(() => (this.planets[i] = planetSprite(res, look)), 140 * (i + 1))));
     };
+    if (!this.dots.length) {
+      this.dots = STAR_TINTS.map((c) => {
+        const d = document.createElement("canvas");
+        d.width = d.height = 16;
+        const g = d.getContext("2d")!;
+        const grad = g.createRadialGradient(8, 8, 0, 8, 8, 8);
+        grad.addColorStop(0, c);
+        grad.addColorStop(0.12, c + "cc");
+        grad.addColorStop(0.3, c + "40");
+        grad.addColorStop(0.6, c + "0c");
+        grad.addColorStop(1, c + "00");
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 16, 16);
+        return d;
+      });
+    }
     // (painting the sky takes a moment: the first time right after the first frames, then fading in;
     // while the window is being resized only at the end)
     window.clearTimeout(this.timer);
@@ -1286,6 +2011,7 @@ class Backdrop {
 
   dispose() {
     window.clearTimeout(this.timer);
+    this.later.forEach((t) => window.clearTimeout(t));
   }
 
   update(dt: number, warp: number) {
@@ -1306,7 +2032,7 @@ class Backdrop {
       p.i = (p.i + 1) % this.planets.length;
       p.s = rand(0.7, 1.15);
       p.x = Math.random() < 0.5 ? rand(0.04, 0.22) : rand(0.78, 0.96);
-      p.y = -this.planets[p.i].h * this.dpr * p.s;
+      p.y = -(this.planets[p.i]?.h ?? 200) * this.dpr * p.s;
     }
   }
 
@@ -1317,10 +2043,10 @@ class Backdrop {
     ctx.globalAlpha = this.fade;
     if (this.sky) ctx.drawImage(this.sky, 0, 0, w, h);
     if (this.hole) {
-      const hw = this.hole.width;
-      const hh = this.hole.height;
-      ctx.globalAlpha = this.fade * (0.78 + 0.06 * Math.sin(t * 1.3));
-      ctx.drawImage(this.hole, this.holeAt.x - hw / 2, this.holeAt.y - hh / 2);
+      const hw = this.hole.width * this.holeScale;
+      const hh = this.hole.height * this.holeScale;
+      ctx.globalAlpha = this.fade * (0.9 + 0.04 * Math.sin(t * 1.3));
+      ctx.drawImage(this.hole, this.holeAt.x - hw / 2, this.holeAt.y - hh / 2, hw, hh);
       ctx.globalAlpha = 1;
     }
     const p = this.planet;
@@ -1328,14 +2054,20 @@ class Backdrop {
     if (sprite) {
       const sw = sprite.w * dpr * p.s;
       const sh = sprite.h * dpr * p.s;
-      ctx.globalAlpha = 0.55;
+      ctx.globalAlpha = 0.94 * this.fade;
       ctx.drawImage(sprite.img, p.x * w - sw / 2, p.y - sh / 2, sw, sh);
     }
     for (const s of this.stars) {
-      const size = (0.6 + s.z * 1.6) * dpr;
-      ctx.globalAlpha = (0.3 + s.z * 0.7) * (0.75 + 0.25 * Math.sin(t * 2 + s.tw));
-      ctx.fillStyle = s.c;
-      ctx.fillRect(s.x * w, s.y * h, size, size + warp * (14 + s.z * 110) * dpr);
+      const size = (0.4 + s.z * 0.9) * dpr;
+      const x = s.x * w;
+      const y = s.y * h;
+      ctx.globalAlpha = (0.18 + s.z * 0.62) * (0.9 + 0.1 * Math.sin(t * 2 + s.tw));
+      const dot = this.dots[s.c];
+      if (dot) ctx.drawImage(dot, x - size * 1.5, y - size * 1.5, size * 3, size * 3);
+      if (warp > 0.01) {
+        ctx.fillStyle = STAR_TINTS[s.c];
+        ctx.fillRect(x - size / 2, y, size, warp * (14 + s.z * 110) * dpr);
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -1356,9 +2088,9 @@ class Shooter {
   private status: HTMLElement;
   private pauseBtn: HTMLButtonElement;
   private banner: HTMLElement;
-  private cards: { start: HTMLElement; paused: HTMLElement; over: HTMLElement };
+  private cards: { start: HTMLElement; paused: HTMLElement; over: HTMLElement; upgrade: HTMLElement };
   private hud: Record<string, HTMLElement>;
-  private shown: Record<string, number | boolean> = {};
+  private shown: Record<string, number | boolean | string> = {};
   private sprites!: Sprites;
   private backdrop = new Backdrop();
   private frameStroke: CanvasGradient | null = null;
@@ -1387,6 +2119,13 @@ class Shooter {
   private powerUps: PowerUp[] = [];
   private floaters: Floater[] = [];
   private spawns: Spawn[] = [];
+  private beams: Beam[] = [];
+  /** the upgrades taken this round, and the three on offer */
+  private ups: Record<UpgradeKind, number> = { rapid: 0, heavy: 0, pierce: 0, side: 0, missile: 0, shield: 0, life: 0 };
+  private offer: UpgradeKind[] = [];
+  private missileT = 0;
+  /** the bosses' health together when they came (for the bar: the twins share one) */
+  private bossMax = 1;
   private score = 0;
   private wave = 0;
   private waveTime = 0;
@@ -1431,13 +2170,15 @@ class Shooter {
     this.status = $(".game-status");
     this.pauseBtn = $<HTMLButtonElement>(".game-pause");
     this.banner = $(".game-banner");
-    this.cards = { start: $(".game-start"), paused: $(".game-paused"), over: $(".game-over") };
+    this.cards = { start: $(".game-start"), paused: $(".game-paused"), over: $(".game-over"), upgrade: $(".game-upgrade") };
     this.hud = {};
     this.root.querySelectorAll<HTMLElement>("[data-hud]").forEach((el) => (this.hud[el.dataset.hud!] = el));
 
     this.root.addEventListener("click", (e) => {
       const act = (e.target as HTMLElement).closest<HTMLElement>("[data-act]")?.dataset.act;
-      if (act === "start") this.start();
+      const pick = (e.target as HTMLElement).closest<HTMLElement>("[data-pick]")?.dataset.pick;
+      if (pick !== undefined) this.pickUpgrade(Number(pick));
+      else if (act === "start") this.start();
       else if (act === "resume") this.resume();
       else if (act === "pause") this.togglePause();
       else if (act === "close") this.close();
@@ -1557,6 +2298,10 @@ class Shooter {
       else if (this.state === "pause") this.resume();
       return;
     }
+    if (this.state === "upgrade") {
+      if (["1", "2", "3"].includes(k)) this.pickUpgrade(Number(k) - 1);
+      return;
+    }
     if (k === "p" || k === "P") {
       this.togglePause();
       return;
@@ -1609,9 +2354,10 @@ class Shooter {
 
   private setState(s: State) {
     this.state = s;
-    for (const k of ["title", "play", "pause", "over"]) this.root.classList.toggle(`is-${k}`, k === s);
+    for (const k of ["title", "play", "pause", "over", "upgrade"]) this.root.classList.toggle(`is-${k}`, k === s);
     this.canvas.classList.toggle("is-playing", s === "play");
-    const card = s === "title" ? this.cards.start : s === "pause" ? this.cards.paused : s === "over" ? this.cards.over : null;
+    const card =
+      s === "title" ? this.cards.start : s === "pause" ? this.cards.paused : s === "over" ? this.cards.over : s === "upgrade" ? this.cards.upgrade : null;
     for (const c of Object.values(this.cards)) {
       if (c === card) {
         c.hidden = false;
@@ -1627,6 +2373,7 @@ class Shooter {
     if (s === "play") this.canvas.focus({ preventScroll: true });
     else if (s === "title") card?.querySelector<HTMLElement>(".gc-primary")?.focus({ preventScroll: true });
     else if (s === "pause") card?.querySelector<HTMLElement>(".gc-primary")?.focus({ preventScroll: true });
+    else if (s === "upgrade") card?.querySelector<HTMLElement>(".gu-option")?.focus({ preventScroll: true });
   }
 
   private start() {
@@ -1645,6 +2392,9 @@ class Shooter {
     this.powerUps = [];
     this.floaters = [];
     this.spawns = [];
+    this.beams = [];
+    this.ups = { rapid: 0, heavy: 0, pierce: 0, side: 0, missile: 0, shield: 0, life: 0 };
+    this.missileT = 0;
     this.bossesBeaten = 0;
     this.bossLag = 1;
     this.setState("play");
@@ -1680,7 +2430,7 @@ class Shooter {
     h.record.classList.toggle("is-new", this.newBest);
     h.statWave.textContent = String(this.wave);
     h.statKills.textContent = String(this.kills);
-    h.statAcc.textContent = this.fired ? `${Math.round((this.hits / this.fired) * 100)} %` : "–";
+    h.statAcc.textContent = this.fired ? `${Math.min(100, Math.round((this.hits / this.fired) * 100))} %` : "–";
     h.titleBest.textContent = `Rekord ${thousands(this.best)}`;
     // (the buttons wait a moment, so a tap meant for the ship does not start a new round)
     this.overReady = false;
@@ -1710,6 +2460,47 @@ class Shooter {
     }
   }
 
+  // ---------- upgrades ----------
+
+  /** Three upgrades to choose from (the game waits meanwhile). */
+  private offerUpgrades() {
+    const open = (Object.keys(UPGRADES) as UpgradeKind[]).filter((k) => this.ups[k] < UPGRADES[k].max && (k !== "life" || this.player.lives < 5));
+    for (let i = open.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [open[i], open[j]] = [open[j], open[i]];
+    }
+    this.offer = open.slice(0, 3);
+    if (!this.offer.length) return this.nextWave();
+    const list = this.cards.upgrade.querySelector(".gu-list")!;
+    list.innerHTML = this.offer
+      .map((k, i) => {
+        const u = UPGRADES[k];
+        const lvl = this.ups[k];
+        const next = k === "life" ? "" : ` ${ROMAN[lvl + 1] ?? lvl + 1}`;
+        return `<button class="gu-option" type="button" data-pick="${i}"><kbd>${i + 1}</kbd><span class="gu-name">${u.name}${next}</span><span class="gu-text">${u.text(lvl)}</span></button>`;
+      })
+      .join("");
+    this.keys.clear();
+    this.setState("upgrade");
+    this.opts.audio.sfx("power");
+    this.say(`Upgrade wählen: ${this.offer.map((k, i) => `${i + 1} ${UPGRADES[k].name}`).join(", ")}`);
+  }
+
+  private pickUpgrade(i: number) {
+    const k = this.offer[i];
+    if (this.state !== "upgrade" || !k) return;
+    this.offer = [];
+    this.ups[k]++;
+    const p = this.player;
+    if (k === "life") p.lives = Math.min(5, p.lives + 1);
+    this.opts.audio.sfx("power");
+    this.setState("play");
+    this.last = performance.now();
+    this.floaters.push({ x: p.x, y: p.y - 40, text: UPGRADES[k].name, life: 1.3, max: 1.3 });
+    this.rings.push({ x: p.x, y: p.y, max: 70, life: 0.5, dur: 0.5, color: HUD, width: 3 });
+    this.nextWave();
+  }
+
   // ---------- waves ----------
 
   private nextWave() {
@@ -1718,37 +2509,54 @@ class Shooter {
     this.clearTimer = -1;
     this.nextDive = 3.2;
     this.warp = this.opts.reducedMotion ? 0 : 1;
-    const boss = this.wave % 5 === 0;
-    if (boss) this.showBanner("Flaggschiff", `Welle ${this.wave}`, true);
-    else this.showBanner(`Welle ${this.wave}`, this.wave === 1 ? "Die Plünderer kommen" : "");
-    this.say(boss ? `Welle ${this.wave}: das Flaggschiff` : `Welle ${this.wave}`);
+    const boss = this.wave % 5 === 0 ? BOSS_ORDER[(this.wave / 5 - 1) % BOSS_ORDER.length] : null;
+    if (boss) this.showBanner(BOSS[boss].name, `Welle ${this.wave}`, true);
+    else this.showBanner(`Welle ${this.wave}`, this.wave === 1 ? "Die Plünderer kommen" : NEW_FOES[this.wave] ?? "");
+    this.say(boss ? `Welle ${this.wave}: ${BOSS[boss].name}` : `Welle ${this.wave}`);
     this.opts.audio.sfx("wave");
+    if (this.ups.shield && this.player.alive) this.player.shield = Math.max(this.player.shield, 4 * this.ups.shield);
     this.spawns = [];
     if (boss) {
-      const q = this.makeEnemy("queen", W / 2, -120);
-      q.state = "boss";
-      this.enemies.push(q);
+      const ships =
+        boss === "twin"
+          ? [-1, 1].map((s) => {
+              const q = this.makeEnemy("twin", W / 2 + s * 120, s < 0 ? -120 : -200);
+              q.col = s;
+              q.attack = s < 0 ? 0 : 1;
+              q.attackT = s < 0 ? 1.4 : 2.4;
+              return q;
+            })
+          : [this.makeEnemy(boss, W / 2, -120)];
+      for (const q of ships) {
+        q.state = "boss";
+        this.enemies.push(q);
+      }
+      this.bossMax = ships.reduce((a, q) => a + q.maxHp, 0);
+      this.hud.bossName.textContent = BOSS[boss].name;
       this.bossLag = 1;
       return;
     }
     const n = this.wave;
-    const rows: { kind: Kind; count: number }[] = [
-      { kind: "beetle", count: n >= 3 ? Math.min(n - 1, 6) : 0 },
-      { kind: "crab", count: n >= 2 ? Math.min(2 + n, 8) : 0 },
-      { kind: "crab", count: n >= 4 ? Math.min(n - 1, 8) : 0 },
-      { kind: "drone", count: Math.min(5 + n, 8) },
-      { kind: "drone", count: Math.min(3 + n, 8) },
+    // (the newer raiders join from wave 4 on, mixed into the rows)
+    const rows: { kinds: Small[]; count: number }[] = [
+      { kinds: n >= 7 ? ["beetle", "layer"] : ["beetle"], count: n >= 3 ? Math.min(n - 1, 6) : 0 },
+      { kinds: n >= 6 ? ["crab", "lancer"] : ["crab"], count: n >= 2 ? Math.min(2 + n, 8) : 0 },
+      { kinds: n >= 9 ? ["lancer", "crab", "crab"] : ["crab"], count: n >= 4 ? Math.min(n - 1, 8) : 0 },
+      { kinds: n >= 4 && n % 2 === 0 ? ["wasp"] : n >= 8 ? ["drone", "wasp"] : ["drone"], count: Math.min(5 + n, 8) },
+      { kinds: ["drone"], count: Math.min(3 + n, 8) },
     ];
     let at = 1.4;
     let side = Math.random() < 0.5 ? -1 : 1;
     // bottom rows first, each row flies in as one group from alternating sides
     for (let row = rows.length - 1; row >= 0; row--) {
-      const { kind, count } = rows[row];
+      const { kinds, count } = rows[row];
       if (!count) continue;
       const first = Math.floor((8 - count) / 2);
       const fromTop = Math.random() < 0.3;
+      const off = Math.floor(Math.random() * kinds.length);
       for (let i = 0; i < count; i++) {
         const col = first + i;
+        const kind = kinds[(i + off) % kinds.length];
         const slot = this.slot(row, col, 0, 1);
         const start = fromTop ? { x: W / 2 + side * rand(40, 140), y: -40 } : { x: side < 0 ? -40 : W + 40, y: rand(80, 220) };
         const path: [Vec, Vec, Vec, Vec] = [
@@ -1771,8 +2579,10 @@ class Shooter {
   }
 
   private makeEnemy(kind: Kind, x: number, y: number): Enemy {
-    const def = kind === "queen" ? { hp: 220 + this.bossesBeaten * 140, r: 70, value: 5000 } : ENEMY[kind];
-    const hp = kind === "queen" ? def.hp : def.hp + Math.floor(this.wave / 6);
+    const boss = isBoss(kind) ? BOSS[kind] : null;
+    const def = boss ? { hp: boss.hp + this.bossesBeaten * boss.hpPer, r: Math.max(boss.rx, boss.ry), value: boss.value } : ENEMY[kind as Small];
+    // (the raiders get tougher with every wave)
+    const hp = boss ? def.hp : def.hp + Math.floor(this.wave / 4);
     return {
       kind,
       x,
@@ -1834,6 +2644,7 @@ class Shooter {
     }
     this.updateEnemies(dt);
     this.updateBullets(dt);
+    this.updateBeams(dt);
     this.updatePowerUps(dt);
     this.updateEffects(dt);
     for (const f of this.floaters) {
@@ -1851,7 +2662,11 @@ class Shooter {
     }
     if (this.clearTimer >= 0) {
       this.clearTimer -= dt;
-      if (this.clearTimer < 0) this.nextWave();
+      if (this.clearTimer < 0) {
+        // (an upgrade to choose after waves 2 and 7 of every five, and after every boss)
+        if (this.wave % 5 === 2 || this.wave % 5 === 0) this.offerUpgrades();
+        else this.nextWave();
+      }
     }
   }
 
@@ -1915,9 +2730,10 @@ class Shooter {
     // auto fire
     p.fire -= dt;
     if (p.fire <= 0) {
-      p.fire = p.level >= 2 ? 0.095 : 0.12;
-      const heavy = p.level >= 5;
+      p.fire = (p.level >= 2 ? 0.095 : 0.12) * Math.pow(0.85, this.ups.rapid);
+      const heavy = p.level >= 5 || this.ups.heavy > 0;
       const sprite = heavy ? this.sprites.boltHeavy : this.sprites.bolt;
+      const dmg = (p.level >= 5 ? 2 : 1) + this.ups.heavy;
       const shoot = (x: number, y: number, angle: number) => {
         const speed = 980;
         this.shots.push({
@@ -1926,12 +2742,22 @@ class Shooter {
           vx: Math.sin(angle) * speed,
           vy: -Math.cos(angle) * speed,
           r: heavy ? 6 : 4,
-          dmg: heavy ? 2 : 1,
+          dmg,
           sprite,
           dead: false,
+          pierce: this.ups.pierce,
         });
         this.fired++;
       };
+      // the side cannons, fanning out wide
+      if (this.ups.side >= 1) {
+        shoot(-24, -6, -0.42);
+        shoot(24, -6, 0.42);
+      }
+      if (this.ups.side >= 2) {
+        shoot(-24, -2, -0.7);
+        shoot(24, -2, 0.7);
+      }
       // (the twin cannons forward of the wings; with more fire power the nacelles fire too, fanning out)
       shoot(-13, -28, 0);
       shoot(13, -28, 0);
@@ -1946,50 +2772,97 @@ class Shooter {
       this.muzzle = 0.05;
       this.opts.audio.sfx("shot");
     }
+
+    // homing missiles, two at a time from under the wings
+    if (this.ups.missile) {
+      this.missileT -= dt;
+      if (this.missileT <= 0) {
+        this.missileT = [0, 1.6, 1.15, 0.8][this.ups.missile];
+        for (const s of [-1, 1]) {
+          this.shots.push({
+            x: p.x + s * 14,
+            y: p.y + 4,
+            vx: s * 260,
+            vy: -160,
+            r: 6,
+            dmg: 3 + this.ups.heavy,
+            sprite: this.sprites.missile,
+            dead: false,
+            homing: true,
+          });
+        }
+      }
+    }
+  }
+
+  /** a missile turns toward the nearest raider ahead of it, speeding up */
+  private steer(b: Bullet, dt: number) {
+    let best: Enemy | null = null;
+    let bestD = Infinity;
+    for (const e of this.enemies) {
+      if (e.dead || (isBoss(e.kind) && e.y < 120)) continue;
+      const d = Math.hypot(e.x - b.x, e.y - b.y);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    const speed = Math.min(760, Math.hypot(b.vx, b.vy) + dt * 900);
+    let a = Math.atan2(b.vy, b.vx);
+    if (best) {
+      const want = Math.atan2(best.y - b.y, best.x - b.x);
+      let d = want - a;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      a += clamp(d, -dt * 5.5, dt * 5.5);
+    }
+    b.vx = Math.cos(a) * speed;
+    b.vy = Math.sin(a) * speed;
+    if (Math.random() < 0.8) {
+      this.particles.push({ x: b.x - Math.cos(a) * 8, y: b.y - Math.sin(a) * 8, vx: 0, vy: 0, life: 0.3, max: 0.3, size: rand(7, 11), grow: -0.5, sprite: this.sprites.glow.fire, drag: 0 });
+    }
   }
 
   private updateEnemies(dt: number) {
     const t = this.waveTime;
     const p = this.player;
-    const bulletSpeed = Math.min(190 + this.wave * 9, 330);
+    const bulletSpeed = Math.min(190 + this.wave * 10, 370);
 
     // now and then one or two leave the formation and dive at the player
     this.nextDive -= dt;
     if (this.nextDive <= 0) {
-      this.nextDive = Math.max(1.1, 3.4 - this.wave * 0.18) * rand(0.7, 1.3);
+      this.nextDive = Math.max(0.85, 3.4 - this.wave * 0.18) * rand(0.7, 1.3);
       const ready = this.enemies.filter((e) => e.state === "form");
-      const count = Math.min(ready.length, this.wave >= 4 ? 2 : 1);
-      for (let i = 0; i < count; i++) {
+      const count = Math.min(ready.length, this.wave >= 11 ? 3 : this.wave >= 4 ? 2 : 1);
+      for (let i = 0; i < count && ready.length; i++) {
         const e = ready.splice(Math.floor(Math.random() * ready.length), 1)[0];
-        e.state = "dive";
-        e.shots = 0;
-        const side = e.x < W / 2 ? 1 : -1;
-        e.path = {
-          p: [
-            { x: e.x, y: e.y },
-            { x: e.x - side * rand(40, 120), y: e.y - 70 },
-            { x: p.x + rand(-60, 60), y: p.y - rand(80, 200) },
-            { x: p.x + side * rand(60, 220), y: H + 60 },
-          ],
-          t: 0,
-          dur: Math.max(1.7, 2.6 - this.wave * 0.07),
-        };
+        this.dive(e, 0);
+        // swarmers never come alone: up to two more of them follow, a little apart
+        if (e.kind === "wasp") {
+          let n = 0;
+          for (let j = ready.length - 1; j >= 0 && n < 2; j--) {
+            if (ready[j].kind !== "wasp") continue;
+            const w = ready.splice(j, 1)[0];
+            n++;
+            this.dive(w, n === 1 ? -46 : 46, e.path!.p);
+            w.phase = e.phase + n * 0.9;
+          }
+        }
       }
     }
 
     // the formation shoots too
     this.formFire -= dt;
     if (this.formFire <= 0) {
-      this.formFire = Math.max(0.25, 1.3 - this.wave * 0.09) * rand(0.6, 1.4);
-      const shooters = this.enemies.filter((e) => e.state === "form" && e.kind !== "drone");
-      const e = shooters[Math.floor(Math.random() * shooters.length)] ?? this.enemies.find((x) => x.state === "form");
+      this.formFire = Math.max(0.2, 1.3 - this.wave * 0.09) * rand(0.6, 1.4);
+      const shooters = this.enemies.filter((e) => e.state === "form" && e.kind !== "drone" && e.kind !== "wasp");
+      const e = shooters[Math.floor(Math.random() * shooters.length)] ?? this.enemies.find((x) => x.state === "form" && x.kind !== "wasp");
       if (e) this.enemyShoot(e, bulletSpeed);
     }
 
     for (const e of this.enemies) {
       e.flash = Math.max(0, e.flash - dt);
-      if (e.kind === "queen") {
-        this.updateQueen(e, dt, bulletSpeed);
+      if (isBoss(e.kind)) {
+        this.updateBoss(e, dt, bulletSpeed);
         continue;
       }
       if (e.state === "enter" || e.state === "return" || e.state === "dive") {
@@ -1999,6 +2872,8 @@ class Shooter {
         bezier(path.p, e.state === "dive" ? k : easeInOut(k), this.tmp);
         e.x = this.tmp.x;
         e.y = this.tmp.y;
+        // (swarmers zigzag on the way down)
+        if (e.state === "dive" && e.kind === "wasp") e.x += Math.sin(k * TAU * 2.5 + e.phase) * 34 * Math.min(1, k * 3);
         if (e.state === "dive") {
           if (Math.random() < 0.7) {
             this.particles.push({
@@ -2015,7 +2890,8 @@ class Shooter {
             });
           }
           // aimed shots on the way down
-          if ((e.shots === 0 && k > 0.2) || (e.shots === 1 && k > 0.42 && e.kind !== "drone")) {
+          const marks = DIVE_SHOTS[e.kind as Small];
+          if (e.shots < marks.length && k > marks[e.shots]) {
             e.shots++;
             this.enemyShoot(e, bulletSpeed * 1.1);
           }
@@ -2045,6 +2921,212 @@ class Shooter {
       }
     }
     this.enemies = this.enemies.filter((e) => !e.dead);
+  }
+
+  /** sends one out of the formation at the player (or, with `follow`, along beside another one's path) */
+  private dive(e: Enemy, dx: number, follow?: [Vec, Vec, Vec, Vec]) {
+    const p = this.player;
+    e.state = "dive";
+    e.shots = 0;
+    const side = e.x < W / 2 ? 1 : -1;
+    const pts: [Vec, Vec, Vec, Vec] = follow
+      ? [{ x: e.x, y: e.y }, { x: follow[1].x + dx, y: follow[1].y }, { x: follow[2].x + dx, y: follow[2].y }, { x: follow[3].x + dx, y: H + 60 }]
+      : [
+          { x: e.x, y: e.y },
+          { x: e.x - side * rand(40, 120), y: e.y - 70 },
+          { x: p.x + rand(-60, 60), y: p.y - rand(80, 200) },
+          { x: p.x + side * rand(60, 220), y: H + 60 },
+        ];
+    e.path = { p: pts, t: 0, dur: Math.max(1.7, 2.6 - this.wave * 0.07) * (e.kind === "wasp" ? 0.8 : 1) };
+  }
+
+  private updateBoss(e: Enemy, dt: number, speed: number) {
+    if (e.kind === "carrier") this.updateCarrier(e, dt, speed);
+    else if (e.kind === "dread") this.updateDread(e, dt, speed);
+    else if (e.kind === "twin") this.updateTwin(e, dt, speed);
+    else this.updateQueen(e, dt, speed);
+  }
+
+  /** The carrier: launches swarmers out of its hangar bays, lays walls of bolts with a wandering gap, and its turrets fire in turn. */
+  private updateCarrier(e: Enemy, dt: number, speed: number) {
+    const p = this.player;
+    const top = BOSS.carrier.top;
+    if (e.y < top) e.y = Math.min(top, e.y + dt * 90);
+    e.x = W / 2 + Math.sin(this.waveTime * 0.35) * 80;
+    e.attackT -= dt;
+    if (e.attackT > 0 || e.y < top) return;
+    const rage = e.hp < e.maxHp * 0.4 ? 1.35 : 1;
+    switch (e.attack) {
+      case 0: {
+        const swarm = this.enemies.filter((o) => o.kind === "wasp" && !o.dead).length;
+        if (swarm < 10) {
+          for (const bx of CARRIER_BAYS) {
+            const w = this.makeEnemy("wasp", e.x + bx, e.y + 44);
+            w.row = 3;
+            w.col = Math.floor(rand(0, 8));
+            w.state = "dive";
+            w.path = {
+              p: [{ x: w.x, y: w.y }, { x: w.x + bx * 1.2, y: w.y + 140 }, { x: p.x + rand(-70, 70), y: p.y - 160 }, { x: p.x + rand(-160, 160), y: H + 60 }],
+              t: 0,
+              dur: 1.9,
+            };
+            this.enemies.push(w);
+          }
+        }
+        e.attackT = 0.7 / rage;
+        break;
+      }
+      case 1: {
+        // (e.shots holds where the gap is; it wanders a little with every wall)
+        e.shots = e.step === 0 ? clamp(p.x, 70, W - 70) : clamp(e.shots + rand(-70, 70), 70, W - 70);
+        const gap = rage > 1 ? 54 : 62;
+        for (let x = 18; x < W; x += 34) {
+          if (Math.abs(x - e.shots) < gap) continue;
+          this.bullets.push(this.enemyBolt(x, e.y + 50, 0, speed * 0.62, this.sprites.enemyBolt, 5));
+        }
+        e.attackT = 0.62 / rage;
+        break;
+      }
+      default: {
+        const [tx, ty] = CARRIER_GUNS[e.step % CARRIER_GUNS.length];
+        const ox = e.x + tx;
+        const oy = e.y + ty + 12;
+        const a = Math.atan2(p.y - oy, p.x - ox);
+        for (const d of [-0.07, 0.07]) this.bullets.push(this.enemyBolt(ox, oy, Math.cos(a + d) * speed * 1.05, Math.sin(a + d) * speed * 1.05, this.sprites.enemyBoltHeavy, 6));
+        e.attackT = 0.2 / rage;
+      }
+    }
+    e.step++;
+    const steps = [3, 5, 12][e.attack];
+    if (e.step >= steps) {
+      e.step = 0;
+      e.attack = (e.attack + 1) % 3;
+      e.attackT = 1.1 / rage;
+    }
+  }
+
+  /**
+   * The lance cruiser: two lasers out of its prongs (a warning line first, then the beam, while it turns slowly after
+   * you), fans of diamond bolts, volleys of lances.
+   */
+  private updateDread(e: Enemy, dt: number, speed: number) {
+    const p = this.player;
+    const top = BOSS.dread.top;
+    if (e.y < top) e.y = Math.min(top, e.y + dt * 100);
+    const beams = this.beams.filter((b) => b.owner === e);
+    const burning = beams.some((b) => b.warn <= 0);
+    // drifting side to side; while the lasers burn, the nearer one creeps toward you
+    const near = p.x < e.x ? DREAD_EMITTERS[0][0] : DREAD_EMITTERS[1][0];
+    const target = burning ? p.x - near : beams.length ? e.x : W / 2 + Math.sin(this.waveTime * 0.5) * 150;
+    const maxV = burning ? 52 : 140;
+    e.x = clamp(e.x + clamp(target - e.x, -maxV * dt, maxV * dt), 70, W - 70);
+    if (beams.length) return;
+    e.attackT -= dt;
+    if (e.attackT > 0 || e.y < top) return;
+    const rage = e.hp < e.maxHp * 0.4 ? 1.35 : 1;
+    const seq = [0, 1, 0, 2];
+    const attack = seq[e.attack];
+    if (attack === 0) {
+      for (const [ox, oy] of DREAD_EMITTERS) this.beams.push({ owner: e, ox, oy, warn: 1.05 / Math.sqrt(rage), on: 1.6, w: 18 });
+      e.attackT = 0.4;
+    } else if (attack === 1) {
+      for (const [ex, ey] of DREAD_EMITTERS) {
+        const ox = e.x + ex;
+        const oy = e.y + ey;
+        const base = Math.atan2(p.y - oy, p.x - ox);
+        for (let i = -2; i <= 2; i++) {
+          const a = base + i * 0.17;
+          this.bullets.push(this.needle(ox, oy, Math.cos(a) * speed, Math.sin(a) * speed));
+        }
+      }
+      e.attackT = 0.6 / rage;
+    } else {
+      const ox = e.x + rand(-6, 6);
+      const oy = e.y + 44;
+      const a = Math.atan2(p.y - oy, p.x - ox) + rand(-0.05, 0.05);
+      this.bullets.push(this.enemyBolt(ox, oy, Math.cos(a) * speed * 1.6, Math.sin(a) * speed * 1.6, this.sprites.lance, 4));
+      e.attackT = 0.16 / rage;
+    }
+    e.step++;
+    const steps = [1, 3, 8][attack];
+    if (e.step >= steps) {
+      e.step = 0;
+      e.attack = (e.attack + 1) % seq.length;
+      e.attackT = 1 / rage;
+    }
+  }
+
+  /**
+   * The twins: two destroyers on either side, aimed pairs from their heavy cannons, crossing sweeps from their wing
+   * guns, rings of bolts. Left alone, the other one turns furious.
+   */
+  private updateTwin(e: Enemy, dt: number, speed: number) {
+    const p = this.player;
+    const top = BOSS.twin.top;
+    const t = this.waveTime;
+    const alone = !this.enemies.some((o) => o !== e && o.kind === "twin" && !o.dead);
+    const side = e.col || 1;
+    const tx = alone ? W / 2 + Math.sin(t * 0.7) * 170 : W / 2 + side * (118 + Math.sin(t * 0.8) * 52);
+    const ty = top + Math.cos(t * 0.9 + side) * 30;
+    if (e.y < top - 40) e.y += dt * 120;
+    else e.y += (ty - e.y) * (1 - Math.exp(-dt * 2));
+    e.x += (tx - e.x) * (1 - Math.exp(-dt * (alone ? 2 : 3)));
+    e.attackT -= dt;
+    if (e.attackT > 0 || e.y < 120) return;
+    const rage = alone ? 1.5 : e.hp < e.maxHp * 0.4 ? 1.2 : 1;
+    if (e.attack === 0) {
+      for (const s of [-1, 1]) {
+        const ox = e.x + s * 14;
+        const oy = e.y + 50;
+        const a = Math.atan2(p.y - oy, p.x - ox);
+        this.bullets.push(this.enemyBolt(ox, oy, Math.cos(a) * speed * 1.15, Math.sin(a) * speed * 1.15, this.sprites.enemyBoltHeavy, 6));
+      }
+      e.attackT = 0.3 / rage;
+    } else if (e.attack === 1) {
+      for (const s of [-1, 1]) {
+        const a = Math.PI / 2 - s * (0.7 - e.step * 0.14);
+        this.bullets.push(this.needle(e.x + s * 50, e.y + 32, Math.cos(a) * speed * 0.9, Math.sin(a) * speed * 0.9));
+      }
+      e.attackT = 0.11 / rage;
+    } else {
+      const n = 12;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * TAU + e.step * 0.26;
+        this.bullets.push(this.enemyBolt(e.x, e.y + 20, Math.cos(a) * speed * 0.75, Math.sin(a) * speed * 0.75, this.sprites.enemyBoltHeavy, 6));
+      }
+      e.attackT = 0.5 / rage;
+    }
+    e.step++;
+    const steps = [6, 11, 3][e.attack];
+    if (e.step >= steps) {
+      e.step = 0;
+      e.attack = (e.attack + 1) % 3;
+      e.attackT = 1.2 / rage;
+    }
+  }
+
+  /** the lasers: warning, then burning; they hit everything below their emitter in a narrow strip */
+  private updateBeams(dt: number) {
+    const p = this.player;
+    for (const b of this.beams) {
+      if (b.owner.dead) continue;
+      if (b.warn > 0) {
+        b.warn -= dt;
+        if (b.warn <= 0 && b === this.beams.find((o) => o.owner === b.owner)) {
+          this.opts.audio.sfx("laser");
+          this.shake = Math.max(this.shake, this.opts.reducedMotion ? 0 : 4);
+        }
+        continue;
+      }
+      b.on -= dt;
+      const x = b.owner.x + b.ox;
+      const y0 = b.owner.y + b.oy;
+      if (!p.alive || p.y < y0 || Math.abs(p.x - x) > b.w / 2 + 8) continue;
+      if (p.shield > 0) {
+        if (Math.random() < 0.5) this.spark(x, p.y - 34, 2, this.sprites.glow.ice, 160);
+      } else if (p.invuln <= 0) this.hurtPlayer();
+    }
+    this.beams = this.beams.filter((b) => b.on > 0 && !b.owner.dead);
   }
 
   private updateQueen(e: Enemy, dt: number, speed: number) {
@@ -2125,6 +3207,23 @@ class Shooter {
     return { x, y, vx, vy, r: 5, dmg: 1, sprite: this.sprites.needle, dead: false };
   }
 
+  private mine(x: number, y: number, vx: number, vy: number): Bullet {
+    return { x, y, vx, vy, r: 8, dmg: 1, sprite: this.sprites.mine, dead: false, fuse: rand(1.2, 1.8) };
+  }
+
+  /** a mine goes off: a ring of bolts */
+  private mineBurst(m: Bullet, out: Bullet[]) {
+    const speed = Math.min(190 + this.wave * 9, 330) * 0.6;
+    const n = 10;
+    const off = Math.random() * TAU;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU + off;
+      out.push(this.enemyBolt(m.x, m.y, Math.cos(a) * speed, Math.sin(a) * speed, this.sprites.enemyBolt, 5));
+    }
+    this.rings.push({ x: m.x, y: m.y, max: 34, life: 0.3, dur: 0.3, color: "#8dff6a", width: 2 });
+    this.spark(m.x, m.y, 6, this.sprites.glow.white, 120);
+  }
+
   private enemyShoot(e: Enemy, speed: number) {
     const p = this.player;
     const base = Math.atan2(p.y - e.y, p.x - e.x);
@@ -2133,6 +3232,10 @@ class Shooter {
         const a = base + d;
         this.bullets.push(this.needle(e.x, e.y + 16, Math.cos(a) * speed, Math.sin(a) * speed));
       }
+    } else if (e.kind === "lancer") {
+      this.bullets.push(this.enemyBolt(e.x, e.y + 30, Math.cos(base) * speed * 1.75, Math.sin(base) * speed * 1.75, this.sprites.lance, 4));
+    } else if (e.kind === "layer") {
+      this.bullets.push(this.mine(e.x, e.y + 12, clamp((p.x - e.x) * 0.6, -90, 90), speed * 1.3));
     } else {
       const a = base + rand(-0.08, 0.08);
       this.bullets.push(this.enemyBolt(e.x, e.y + 12, Math.cos(a) * speed, Math.sin(a) * speed, this.sprites.enemyBolt, 5));
@@ -2142,25 +3245,57 @@ class Shooter {
   private updateBullets(dt: number) {
     const p = this.player;
     for (const b of this.shots) {
+      if (b.homing) this.steer(b, dt);
       b.x += b.vx * dt;
       b.y += b.vy * dt;
-      if (b.y < -30 || b.x < -30 || b.x > W + 30) b.dead = true;
+      if (b.y < -30 || b.y > H + 30 || b.x < -30 || b.x > W + 30) b.dead = true;
+      if (b.dead) continue;
+      // mines can be shot before they go off
+      for (const m of this.bullets) {
+        if (m.fuse === undefined || m.dead || Math.hypot(b.x - m.x, b.y - m.y) > 12 + b.r) continue;
+        m.dead = true;
+        b.dead = true;
+        this.hits++;
+        this.score += 25;
+        this.floaters.push({ x: m.x, y: m.y - 8, text: "+25", life: 0.7, max: 0.7 });
+        this.spark(m.x, m.y, 8, this.sprites.glow.fire, 160);
+        this.rings.push({ x: m.x, y: m.y, max: 26, life: 0.25, dur: 0.25, color: BLAST, width: 2 });
+        break;
+      }
       if (b.dead) continue;
       for (const e of this.enemies) {
-        if (e.dead || (e.kind === "queen" && e.y < 120)) continue;
-        const hit = e.kind === "queen" ? ((b.x - e.x) / 88) ** 2 + ((b.y - e.y) / 64) ** 2 < 1 : Math.hypot(b.x - e.x, b.y - e.y) < e.r + b.r;
+        const boss = isBoss(e.kind) ? BOSS[e.kind] : null;
+        if (e.dead || (boss && e.y < 120) || b.hitSet?.includes(e)) continue;
+        const hit = boss ? ((b.x - e.x) / boss.rx) ** 2 + ((b.y - e.y) / boss.ry) ** 2 < 1 : Math.hypot(b.x - e.x, b.y - e.y) < e.r + b.r;
         if (hit) {
-          b.dead = true;
           this.hits++;
-          this.spark(b.x, b.y - 4, 4, this.sprites.glow.fire, 170);
+          this.spark(b.x, b.y - 4, b.homing ? 10 : 4, this.sprites.glow.fire, 170);
+          // (piercing shots fly on through small raiders; a boss stops everything)
+          if (b.pierce && !boss) {
+            b.pierce--;
+            (b.hitSet ??= []).push(e);
+          } else b.dead = true;
           this.damage(e, b.dmg);
           break;
         }
       }
     }
+    const burst: Bullet[] = [];
     for (const b of this.bullets) {
+      if (b.dead) continue;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
+      if (b.fuse !== undefined) {
+        const d = Math.exp(-1.4 * dt);
+        b.vx *= d;
+        b.vy *= d;
+        b.fuse -= dt;
+        if (b.fuse <= 0) {
+          b.dead = true;
+          this.mineBurst(b, burst);
+          continue;
+        }
+      }
       if (b.y > H + 30 || b.y < -60 || b.x < -30 || b.x > W + 30) b.dead = true;
       if (b.dead || !p.alive) continue;
       if (p.shield > 0 && Math.hypot(b.x - p.x, b.y - p.y) < 36) {
@@ -2173,6 +3308,7 @@ class Shooter {
     }
     this.shots = this.shots.filter((b) => !b.dead);
     this.bullets = this.bullets.filter((b) => !b.dead);
+    if (burst.length) this.bullets.push(...burst);
   }
 
   private damage(e: Enemy, dmg: number) {
@@ -2180,7 +3316,7 @@ class Shooter {
     e.hp -= dmg;
     e.flash = 0.07;
     if (e.hp > 0) {
-      if (e.kind === "queen") this.opts.audio.sfx("hit");
+      if (isBoss(e.kind)) this.opts.audio.sfx("hit");
       return;
     }
     e.dead = true;
@@ -2188,22 +3324,29 @@ class Shooter {
     const value = e.value * (e.state === "dive" ? 2 : 1);
     this.score += value;
     this.floaters.push({ x: e.x, y: e.y - 10, text: `+${value}`, life: 0.9, max: 0.9 });
-    if (e.kind === "queen") {
+    if (isBoss(e.kind)) {
+      this.bigExplosion(e.x, e.y, e.kind);
+      // (the first of the twins: the other one fights on)
+      if (this.enemies.some((o) => o !== e && !o.dead && isBoss(o.kind))) {
+        this.drop(e.x, e.y, "shield");
+        return;
+      }
       this.bossesBeaten++;
-      this.bigExplosion(e.x, e.y);
-      this.drop(e.x - 30, e.y, "weapon");
-      this.drop(e.x + 30, e.y, "shield");
+      // (no fire power here: after a boss you choose an upgrade)
+      this.drop(e.x, e.y, "shield");
       this.bullets = [];
+      this.beams = [];
       this.enemies.forEach((o) => {
         if (o !== e && !o.dead) this.damage(o, 99);
       });
       return;
     }
     this.explosion(e.x, e.y, e.kind);
-    const chance = e.kind === "beetle" ? 0.3 : e.kind === "crab" ? 0.1 : 0.05;
-    if (Math.random() < chance) {
+    // (power-ups are rare, and fewer of them come the further you get; at most one on the field at a time)
+    const chance = { beetle: 0.12, layer: 0.09, lancer: 0.05, crab: 0.04, drone: 0.02, wasp: 0.015 }[e.kind] * Math.max(0.5, 1 - this.wave * 0.03);
+    if (!this.powerUps.length && Math.random() < chance) {
       const k = Math.random();
-      this.drop(e.x, e.y, k < 0.6 ? "weapon" : k < 0.85 || this.player.lives >= 5 ? "shield" : "life");
+      this.drop(e.x, e.y, k < 0.45 ? "weapon" : k < 0.88 || this.player.lives >= 5 ? "shield" : "life");
     }
   }
 
@@ -2242,7 +3385,7 @@ class Shooter {
           else this.score += 1000;
           text = p.level < 5 ? "Feuerkraft +" : "Feuerkraft max";
         } else if (u.kind === "shield") {
-          p.shield = SHIELD_TIME;
+          p.shield = SHIELD_TIME + 4 * this.ups.shield;
           text = "Schild";
         } else {
           p.lives = Math.min(5, p.lives + 1);
@@ -2269,7 +3412,7 @@ class Shooter {
   private explosion(x: number, y: number, kind: Kind | "player") {
     const g = this.sprites.glow;
     const main = g.fire;
-    const big = kind === "player" || kind === "beetle";
+    const big = kind === "player" || kind === "beetle" || kind === "layer";
     this.particles.push({ x, y, vx: 0, vy: 0, life: 0.22, max: 0.22, size: big ? 130 : 90, grow: 0.3, sprite: g.white, drag: 0 });
     this.rings.push({ x, y, max: big ? 96 : 62, life: 0.45, dur: 0.45, color: BLAST, width: big ? 4 : 3 });
     const n = big ? 40 : 24;
@@ -2309,17 +3452,18 @@ class Shooter {
       this.puffs.push({ x: x + rand(-8, 8), y: y + rand(-8, 8), vx: rand(-20, 20), vy: rand(-30, 10), size: rand(22, 36), life: rand(0.7, 1.2), max: 1.2 });
     }
     this.opts.audio.sfx(kind === "player" ? "bigboom" : "boom");
-    if (kind === "beetle") this.shake = Math.max(this.shake, this.opts.reducedMotion ? 0 : 5);
+    if (kind === "beetle" || kind === "layer") this.shake = Math.max(this.shake, this.opts.reducedMotion ? 0 : 5);
     if (kind === "player") this.flash = Math.max(this.flash, 0.5);
   }
 
-  private bigExplosion(x: number, y: number) {
-    this.shake = this.opts.reducedMotion ? 0 : 24;
-    this.flash = 1;
+  private bigExplosion(x: number, y: number, kind: BossKind) {
+    const b = BOSS[kind];
+    this.shake = this.opts.reducedMotion ? 0 : kind === "twin" ? 16 : 24;
+    this.flash = kind === "twin" ? 0.7 : 1;
     this.opts.audio.sfx("bigboom");
-    for (let k = 0; k < 7; k++) {
-      const ex = x + rand(-80, 80);
-      const ey = y + rand(-50, 50);
+    for (let k = 0; k < (kind === "twin" ? 5 : 7); k++) {
+      const ex = x + rand(-b.rx, b.rx) * 0.9;
+      const ey = y + rand(-b.ry, b.ry) * 0.8;
       this.particles.push({ x: ex, y: ey, vx: 0, vy: 0, life: 0.4 + k * 0.08, max: 0.4 + k * 0.08, size: rand(110, 190), grow: 0.4, sprite: this.sprites.glow.white, drag: 0 });
       this.rings.push({ x: ex, y: ey, max: rand(90, 160), life: 0.5 + k * 0.06, dur: 0.5 + k * 0.06, color: k % 2 ? "#ffd9a0" : BLAST, width: 4 });
       for (let i = 0; i < 22; i++) {
@@ -2341,7 +3485,7 @@ class Shooter {
       for (let i = 0; i < 6; i++) {
         const a = Math.random() * TAU;
         const v = rand(80, 300);
-        this.shards.push({ x: ex, y: ey, vx: Math.cos(a) * v, vy: Math.sin(a) * v, rot: 0, spin: rand(-10, 10), size: rand(4, 9), life: rand(0.8, 1.3), max: 1.3, color: DEBRIS.queen });
+        this.shards.push({ x: ex, y: ey, vx: Math.cos(a) * v, vy: Math.sin(a) * v, rot: 0, spin: rand(-10, 10), size: rand(4, 9), life: rand(0.8, 1.3), max: 1.3, color: DEBRIS[kind] });
       }
     }
   }
@@ -2392,11 +3536,21 @@ class Shooter {
     }
     const shield = p.shield > 0 && p.alive;
     if (was.shield !== shield) h.shieldWrap.hidden = !(was.shield = shield);
-    if (shield) h.shield.style.transform = `scaleX(${(p.shield / SHIELD_TIME).toFixed(3)})`;
-    const q = this.state === "title" ? undefined : this.enemies.find((e) => e.kind === "queen" && !e.dead);
-    if (was.boss !== !!q) h.boss.classList.toggle("is-on", (was.boss = !!q));
+    if (shield) h.shield.style.transform = `scaleX(${Math.min(1, p.shield / (SHIELD_TIME + 4 * this.ups.shield)).toFixed(3)})`;
+    // the upgrades taken, as small labels
+    const ups = (Object.keys(UPGRADES) as UpgradeKind[])
+      .filter((k) => k !== "life" && this.ups[k])
+      .map((k) => `<i>${UPGRADES[k].name} ${ROMAN[this.ups[k]]}</i>`)
+      .join("");
+    if (was.ups !== ups) {
+      h.ups.innerHTML = ups;
+      h.upWrap.hidden = !(was.ups = ups);
+    }
+    const bosses = this.state === "title" ? [] : this.enemies.filter((e) => isBoss(e.kind) && !e.dead);
+    const q = bosses.length > 0;
+    if (was.boss !== q) h.boss.classList.toggle("is-on", (was.boss = q));
     if (q) {
-      const f = Math.max(0, q.hp) / q.maxHp;
+      const f = clamp(bosses.reduce((a, e) => a + Math.max(0, e.hp), 0) / this.bossMax, 0, 1);
       this.bossLag = this.bossLag > f ? this.bossLag + (f - this.bossLag) * (1 - Math.exp(-dt * 2.5)) : f;
       h.bossFill.style.transform = `scaleX(${f.toFixed(4)})`;
       h.bossLag.style.transform = `scaleX(${this.bossLag.toFixed(4)})`;
@@ -2529,12 +3683,15 @@ class Shooter {
     this.put(ctx, this.sprites.enemy[e.kind], 0, 0);
     if (e.flash > 0) {
       // (the flagship takes hits all the time: only a light flash, or it would look white)
-      ctx.globalAlpha = e.kind === "queen" ? 0.28 : 0.85;
+      ctx.globalAlpha = isBoss(e.kind) ? 0.28 : 0.85;
       this.put(ctx, this.sprites.white[e.kind], 0, 0);
       ctx.globalAlpha = 1;
     }
     ctx.restore();
-    if (e.kind === "queen") this.drawTurret(ctx, e);
+    if (isBoss(e.kind)) {
+      this.drawFires(ctx, e);
+      if (e.kind === "queen") this.drawTurret(ctx, e);
+    }
     else if (e.hp < e.maxHp && e.maxHp > 1) {
       // tougher ones show their health
       const w = 26;
@@ -2545,24 +3702,27 @@ class Shooter {
     }
   }
 
-  /** The flagship's big gun turret, turning after the player; badly hit, fires break out on the hull. */
+  /** badly hit, fires break out on a boss's hull */
+  private drawFires(ctx: CanvasRenderingContext2D, e: Enemy) {
+    if (!isBoss(e.kind) || e.hp >= e.maxHp * 0.4) return;
+    const t = this.time;
+    ctx.globalCompositeOperation = "lighter";
+    BOSS[e.kind].fires.forEach(([fx, fy], i) => {
+      ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(t * (7 + i * 1.7) + i));
+      this.put(ctx, this.sprites.glow.fire, e.x + fx, e.y + fy, 0.7 + 0.25 * Math.sin(t * 11 + i * 2));
+    });
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  /** The flagship's big gun turret, turning after the player. */
   private drawTurret(ctx: CanvasRenderingContext2D, e: Enemy) {
     const p = this.player;
-    const t = this.time;
     const cx = e.x;
     const cy = e.y + 4;
     const a = Math.atan2(p.y - cy, p.x - cx);
     const hurt = e.hp < e.maxHp * 0.4;
     ctx.save();
-    if (hurt) {
-      ctx.globalCompositeOperation = "lighter";
-      FIRES.forEach(([fx, fy], i) => {
-        ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(t * (7 + i * 1.7) + i));
-        this.put(ctx, this.sprites.glow.fire, e.x + fx, e.y + fy, 0.7 + 0.25 * Math.sin(t * 11 + i * 2));
-      });
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-    }
     ctx.translate(cx, cy);
     ctx.fillStyle = "#17191e";
     ctx.beginPath();
@@ -2642,6 +3802,22 @@ class Shooter {
 
     for (const e of this.enemies) this.drawEnemy(ctx, e, t);
 
+    // mines: dark, so not added as light; they turn, and their fuse blinks faster and red before they go off
+    for (const b of this.bullets) {
+      if (b.fuse === undefined) continue;
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(this.time * 2.5 + b.x * 0.05);
+      this.put(ctx, b.sprite, 0, 0);
+      ctx.restore();
+      const blink = b.fuse < 0.6 ? Math.sin(this.time * 40) > 0 : Math.sin(this.time * 12) > 0.4;
+      if (blink) {
+        ctx.globalCompositeOperation = "lighter";
+        this.put(ctx, b.fuse < 0.6 ? g.red : g.white, b.x, b.y, 0.55);
+        ctx.globalCompositeOperation = "source-over";
+      }
+    }
+
     // the player
     const p = this.player;
     if (p.alive) {
@@ -2658,7 +3834,8 @@ class Shooter {
     // bolts, bullets, sparks, rings: light adds up
     ctx.globalCompositeOperation = "lighter";
     for (const b of this.shots) this.drawTurned(ctx, b);
-    for (const b of this.bullets) this.drawTurned(ctx, b);
+    for (const b of this.bullets) if (b.fuse === undefined) this.drawTurned(ctx, b);
+    this.drawBeams(ctx);
     for (const q of this.particles) {
       const l = clamp(q.life / q.max, 0, 1);
       ctx.globalAlpha = l;
@@ -2713,6 +3890,36 @@ class Shooter {
     ctx.globalAlpha = 1;
   }
 
+  /** the lasers (drawn as light): a flickering thin line while they charge, then the beam with a white-hot core */
+  private drawBeams(ctx: CanvasRenderingContext2D) {
+    const t = this.time;
+    for (const b of this.beams) {
+      const x = b.owner.x + b.ox;
+      const y0 = b.owner.y + b.oy;
+      if (b.warn > 0) {
+        ctx.globalAlpha = 0.25 + 0.35 * Math.abs(Math.sin(t * 22));
+        ctx.fillStyle = "#8dff6a";
+        ctx.fillRect(x - 1, y0, 2, H - y0);
+        ctx.globalAlpha = 1;
+        this.put(ctx, this.sprites.glow.white, x, y0, 0.4 + Math.max(0, 1.05 - b.warn) * 1.2);
+        continue;
+      }
+      const fade = Math.min(1, b.on / 0.25);
+      const w = b.w * fade * (0.88 + 0.12 * Math.sin(t * 60 + b.ox));
+      const g = ctx.createLinearGradient(x - w * 1.4, 0, x + w * 1.4, 0);
+      g.addColorStop(0, "rgba(120,255,140,0)");
+      g.addColorStop(0.3, "rgba(120,255,140,0.5)");
+      g.addColorStop(0.5, "rgba(240,255,240,1)");
+      g.addColorStop(0.7, "rgba(120,255,140,0.5)");
+      g.addColorStop(1, "rgba(120,255,140,0)");
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = g;
+      ctx.fillRect(x - w * 1.4, y0, w * 2.8, H - y0);
+      this.put(ctx, this.sprites.glow.white, x, y0, 1.8 * fade);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   private drawTurned(ctx: CanvasRenderingContext2D, b: Bullet) {
     ctx.save();
     ctx.translate(b.x, b.y);
@@ -2747,11 +3954,12 @@ class Shooter {
   /** behind the start menu: the raiders swaying in formation, your fighter waiting below */
   private drawTitleScene(ctx: CanvasRenderingContext2D) {
     const t = this.time;
-    const kinds: Kind[] = ["beetle", "crab", "crab", "drone", "drone"];
-    kinds.forEach((kind, row) => {
+    const kinds: Small[][] = [["beetle", "layer"], ["crab"], ["lancer", "crab"], ["drone"], ["wasp", "drone"]];
+    kinds.forEach((mix, row) => {
       for (let c = 0; c < 6; c++) {
         const s = this.slot(row, c + 1, t);
-        const e = { kind, r: ENEMY[kind as Exclude<Kind, "queen">].r, phase: row * 2 + c, state: "form", hp: 1, maxHp: 1, flash: 0 } as Enemy;
+        const kind = mix[c % mix.length];
+        const e = { kind, r: ENEMY[kind].r, phase: row * 2 + c, state: "form", hp: 1, maxHp: 1, flash: 0 } as Enemy;
         this.drawEnemy(ctx, e, t, s.x, s.y - 40 + Math.sin(t * 2 + c + row) * 3);
       }
     });
@@ -2787,6 +3995,10 @@ const TEMPLATE = `
         <span class="gh-label">Schild</span>
         <span class="gh-shield"><i data-hud="shield"></i></span>
       </div>
+      <div class="gh-block" data-hud="upWrap" hidden>
+        <span class="gh-label">Upgrades</span>
+        <span class="gh-ups" data-hud="ups"></span>
+      </div>
     </div>
     <div class="gh gh-right">
       <div class="gh-block">
@@ -2811,11 +4023,14 @@ const TEMPLATE = `
           <li><i class="pu pu-drone"></i>Jäger · 100</li>
           <li><i class="pu pu-crab"></i>Abfangjäger · 250</li>
           <li><i class="pu pu-beetle"></i>Bomber · 600</li>
+          <li><i class="pu pu-wasp"></i>Schwärmer · 150</li>
+          <li><i class="pu pu-lancer"></i>Scharfschütze · 350</li>
+          <li><i class="pu pu-layer"></i>Minenleger · 450</li>
         </ul>
       </div>
     </div>
     <div class="game-boss" data-hud="boss" aria-hidden="true">
-      <div class="gbo-head"><span>Flaggschiff</span><b data-hud="bossPct"></b></div>
+      <div class="gbo-head"><span data-hud="bossName">Flaggschiff</span><b data-hud="bossPct"></b></div>
       <div class="gbo-bar"><i class="gbo-lag" data-hud="bossLag"></i><i class="gbo-fill" data-hud="bossFill"></i></div>
     </div>
     <div class="game-banner" aria-hidden="true"><span class="gb-sub"></span><span class="gb-title"></span></div>
@@ -2837,6 +4052,11 @@ const TEMPLATE = `
         <button class="gc-btn gc-primary" type="button" data-act="resume">Weiter</button>
         <button class="gc-btn" type="button" data-act="close">Zurück zum Portfolio</button>
       </div>
+    </section>
+    <section class="game-card game-upgrade" aria-labelledby="game-upgrade-title" hidden>
+      <p class="gc-kicker">Welle geschafft</p>
+      <h2 class="gc-title" id="game-upgrade-title">Upgrade wählen</h2>
+      <div class="gu-list"></div>
     </section>
     <section class="game-card game-over" aria-labelledby="game-over-title" hidden>
       <p class="gc-kicker" id="game-over-title">Mission beendet</p>
