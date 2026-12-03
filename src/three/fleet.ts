@@ -1,18 +1,21 @@
 import * as THREE from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { GlowPoints, StreakBatch } from "./fx";
+import { patrolCapital, raiderCapital } from "./capitalShips";
+import { DARK, ENGINE, GLASS, HALF_PI, MARK, PAINT, Shape, onPart, rgb, type Vec3 } from "./shipKit";
 
 // A space battle in the background, in the look of a "used future": two factions of fighters chase each other in
 // tight loops, weaving and rolling, and fire short, bright blaster bolts in twin bursts (red for the patrol, green for
 // the raiders); hits throw sparks, a ship with too many hits explodes and later jumps back in from hyperspace. Two
-// large ships trade heavy fire further back. The designs are our own, built from simple solids: plates in mismatched
-// shades, soot toward the engines, faded markings, dark glass, and on the big ships trenches with rows of windows.
+// big ships (see capitalShips.ts) trade heavy fire further back. The designs are our own, built from simple solids:
+// plates in mismatched shades, soot toward the engines, faded markings, dark glass.
 // On the patrol's side flies the star squadron: one ship for every star the project has on GitHub, in V formations,
 // marked in gold (see setStars).
 //
 // Everything lives in an "arena" that follows the camera's view (and grows with the camera's distance),
 // so the battle stays on screen at the overview as well as close to a planet, and still passes behind
 // the planets (it is drawn in the scene with depth).
+// At a planet the ships are drawn smaller (the loops keep their size), and reserves drop out of hyperspace: a
+// crowded battle all around the planet, where the overview has no room for one (see setCrowd).
 
 /** 0: the patrol (light hulls, red bolts), 1: the raiders (grey hulls, green bolts) */
 export type Faction = 0 | 1;
@@ -20,17 +23,22 @@ export type Faction = 0 | 1;
 type Kind = 0 | 1 | 2;
 
 const FIGHTER_LEN = 0.13;
-const CAPITAL_LEN = 0.62;
+const CAPITAL_LEN = 0.85;
 const BOLT_SPEED = 2.4;
 const HEAVY_SPEED = 1.5;
 const HIT_RADIUS = 0.045;
 const TRAIL_POINTS = 12;
+/**
+ * How large the fighters are drawn at a planet, and with them everything at their scale (bolts, trails, sparks,
+ * explosions); and the big ships. In the overview both are 1.
+ */
+const NEAR_FIGHTER_SIZE = 0.5;
+const NEAR_CAPITAL_SIZE = 0.6;
 
 // (by kind: patrol, raider, star squadron) Red bolts for the patrol, green for the raiders, gold for the squadron;
 // warm engines on the patrol's side, cold blue-white ones on the raiders'.
 const LASER = [new THREE.Color(3.4, 0.16, 0.1), new THREE.Color(0.25, 3.3, 0.35), new THREE.Color(3.0, 2.1, 0.4)];
 const TRAIL = [new THREE.Color(1.25, 0.5, 0.35), new THREE.Color(0.5, 0.75, 1.2), new THREE.Color(1.25, 0.95, 0.4)];
-const ENGINE = [new THREE.Color(3.0, 1.15, 0.8), new THREE.Color(1.45, 2.0, 3.0), new THREE.Color(3.0, 2.3, 1.0)];
 /** where the twin guns sit, by kind: sideways (both sides fire together) and forward of the centre (length 1) */
 const GUNS: [number, number][] = [
   [0.458, 0.42],
@@ -38,168 +46,7 @@ const GUNS: [number, number][] = [
   [0.442, 0.18],
 ];
 
-// ---------- shapes (built from simple solids, length 1 along +z, nose forward) ----------
-// The look of a "used future": hulls of panels that don't quite match, darker underneath and sooty toward the
-// engines, faded markings, canopies of dark glass; the lights (engines, windows, visors) glow.
-
-type Vec3 = [number, number, number];
-
-const rgb = (r: number, g: number, b: number) => new THREE.Color(r, g, b);
-const HALF_PI = Math.PI / 2;
-const AXIS_X = new THREE.Vector3(1, 0, 0);
-const AXIS_Y = new THREE.Vector3(0, 1, 0);
-const AXIS_Z = new THREE.Vector3(0, 0, 1);
-
-/** the paint of each hull (sRGB) */
-const PAINT = {
-  patrol: new THREE.Color(0xcdc8ba),
-  raider: new THREE.Color(0x7d838d),
-  star: new THREE.Color(0xe4dac6),
-  carrier: new THREE.Color(0xb6b2a8),
-  cruiser: new THREE.Color(0x858b96),
-};
-/** faded markings: red bands on the patrol, pale ones on the raiders */
-const MARK = { patrol: new THREE.Color(0xa83a2a), raider: new THREE.Color(0xb4b2a9) };
-/** canopies of dark glass, and the dark metal of intakes, barrels, vents and trenches */
-const GLASS = rgb(0.018, 0.024, 0.034);
-const DARK = rgb(0.035, 0.035, 0.04);
-/** lit windows: warm on the patrol's side, cold on the raiders' */
-const WINDOW = { patrol: rgb(1.35, 1.0, 0.62), raider: rgb(0.8, 1.25, 1.6) };
-
-/** Where a point given in a part's own frame lands, for a part turned by `rot` and set at `at` (as in Shape.add). */
-function onPart(local: Vec3, rot: Vec3, at: Vec3): Vec3 {
-  const v = new THREE.Vector3(...local).applyAxisAngle(AXIS_X, rot[0]).applyAxisAngle(AXIS_Y, rot[1]).applyAxisAngle(AXIS_Z, rot[2]);
-  return [v.x + at[0], v.y + at[1], v.z + at[2]];
-}
-
-class Shape {
-  private hull: THREE.BufferGeometry[] = [];
-  private glow: THREE.BufferGeometry[] = [];
-  private shade = new THREE.Color();
-
-  /** `paint`: the colour of the hull (every part gets a shade of its own); `seed`: how shades and details fall */
-  constructor(
-    private paint: THREE.Color,
-    private seed: number,
-  ) {}
-
-  private rand() {
-    this.seed = (this.seed * 16807) % 2147483647;
-    return (this.seed - 1) / 2147483646;
-  }
-
-  /** A part of the hull, in a shade of the paint or in `tint`; with `glow`, a light instead. */
-  add(g: THREE.BufferGeometry, at: Vec3, opts: { rot?: Vec3; scale?: Vec3; glow?: THREE.Color; tint?: THREE.Color } = {}) {
-    if (opts.scale) g.scale(...opts.scale);
-    if (opts.rot) {
-      g.rotateX(opts.rot[0]);
-      g.rotateY(opts.rot[1]);
-      g.rotateZ(opts.rot[2]);
-    }
-    g.translate(...at);
-    const n = g.index ? g.toNonIndexed() : g;
-    if (n !== g) g.dispose();
-    n.deleteAttribute("uv");
-    n.deleteAttribute("normal");
-    const color = opts.glow ?? opts.tint ?? this.shade.copy(this.paint).multiplyScalar(0.8 + this.rand() * 0.32);
-    const count = n.getAttribute("position").count;
-    const c = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) c.set([color.r, color.g, color.b], i * 3);
-    n.setAttribute("color", new THREE.BufferAttribute(c, 3));
-    (opts.glow ? this.glow : this.hull).push(n);
-    return this;
-  }
-
-  /** Small boxes on a hull of w × h between z0 and z1: surface detail. */
-  greebles(count: number, w: number, h: number, z0: number, z1: number) {
-    for (let i = 0; i < count; i++) {
-      const side = Math.floor(this.rand() * 4);
-      const z = z0 + (z1 - z0) * this.rand();
-      const sx = 0.015 + this.rand() * 0.035;
-      const sy = 0.008 + this.rand() * 0.02;
-      const sz = 0.02 + this.rand() * 0.07;
-      const u = (this.rand() - 0.5) * 0.8;
-      if (side === 0) this.add(new THREE.BoxGeometry(sx, sy, sz), [u * w, h / 2 + sy / 2, z]);
-      else if (side === 1) this.add(new THREE.BoxGeometry(sx, sy, sz), [u * w, -h / 2 - sy / 2, z]);
-      else this.add(new THREE.BoxGeometry(sy, sx, sz), [(side === 2 ? 1 : -1) * (w / 2 + sy / 2), u * h, z]);
-    }
-    return this;
-  }
-
-  /** Thin plates over a hull of w × h, each a shade of its own: the patchwork of a ship patched up many times. */
-  plates(count: number, w: number, h: number, z0: number, z1: number) {
-    const t = 0.004;
-    for (let i = 0; i < count; i++) {
-      const side = Math.floor(this.rand() * 4);
-      const face = side < 2 ? w : h;
-      const across = (0.2 + this.rand() * 0.4) * face;
-      const along = 0.04 + this.rand() * 0.12;
-      const z = z0 + (z1 - z0) * this.rand();
-      const u = (this.rand() - 0.5) * (face - across);
-      if (side < 2) this.add(new THREE.BoxGeometry(across, t, along), [u, (side ? -1 : 1) * (h / 2 + t / 2), z]);
-      else this.add(new THREE.BoxGeometry(t, across, along), [(side === 2 ? 1 : -1) * (w / 2 + t / 2), u, z]);
-    }
-    return this;
-  }
-
-  /**
-   * A trench along the hull: a dark channel of `width` between two raised ridges, `length` long, centred at `at`, on
-   * a side wall (face "x") or on the deck (face "y").
-   */
-  trench(at: Vec3, length: number, width: number, face: "x" | "y") {
-    const [x, y, z] = at;
-    const r = 0.005;
-    if (face === "x") {
-      this.add(new THREE.BoxGeometry(0.004, width, length), at, { tint: DARK });
-      for (const d of [-1, 1]) this.add(new THREE.BoxGeometry(0.009, r, length), [x, y + d * (width + r) / 2, z]);
-    } else {
-      this.add(new THREE.BoxGeometry(width, 0.004, length), at, { tint: DARK });
-      for (const d of [-1, 1]) this.add(new THREE.BoxGeometry(r, 0.009, length), [x + d * (width + r) / 2, y, z]);
-    }
-    return this;
-  }
-
-  /** A row of `count` small lit windows, `length` long, centred at `at`, on a side wall (face "x") or the deck ("y"). */
-  windows(at: Vec3, length: number, count: number, glow: THREE.Color, face: "x" | "y" = "x") {
-    const step = length / count;
-    for (let i = 0; i < count; i++) {
-      // (some are dark)
-      if (this.rand() < 0.22) continue;
-      const z = at[2] - length / 2 + step * (i + 0.5);
-      const size: Vec3 = face === "x" ? [0.0045, 0.0055, step * 0.55] : [0.0055, 0.0045, step * 0.55];
-      this.add(new THREE.BoxGeometry(...size), [at[0], at[1], z], { glow });
-    }
-    return this;
-  }
-
-  build(length: number) {
-    const finish = (parts: THREE.BufferGeometry[], worn: boolean) => {
-      const g = mergeGeometries(parts, false)!;
-      parts.forEach((p) => p.dispose());
-      if (worn) wear(g);
-      g.scale(length, length, length);
-      g.computeVertexNormals(); // (not indexed: flat facets)
-      return g;
-    };
-    return { hull: finish(this.hull, true), glow: finish(this.glow, false) };
-  }
-}
-
-/** Wear on a hull (length 1, nose at +z): soot toward the engines, grime, darker undersides. */
-function wear(g: THREE.BufferGeometry) {
-  const pos = g.getAttribute("position");
-  const col = g.getAttribute("color");
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const soot = THREE.MathUtils.smoothstep(-z, 0.18, 0.5);
-    const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
-    const grime = h - Math.floor(h);
-    const k = (1 - 0.4 * soot) * (0.8 + 0.24 * grime) * (y < -0.015 ? 0.82 : 1);
-    col.setXYZ(i, col.getX(i) * k, col.getY(i) * k, col.getZ(i) * k);
-  }
-}
+// ---------- fighters (built from the ship kit, length 1 along +z, nose forward) ----------
 
 /**
  * Patrol fighter: a long six-sided body with the cockpit in the middle and a red band on the nose, straight wings
@@ -302,119 +149,6 @@ function starShape(length = FIGHTER_LEN) {
   return s.build(length);
 }
 
-/**
- * Patrol carrier: a long plated spine with a ring around its middle, trenches with rows of warm windows, a bridge
- * tower, a hangar, faded red bands and a block of seven engines at the back.
- */
-function carrierShape() {
-  const s = new Shape(PAINT.carrier, 53);
-  const red = MARK.patrol;
-  const windows = WINDOW.patrol;
-  s.add(new THREE.BoxGeometry(0.12, 0.1, 0.8), [0, 0, 0]);
-  s.add(new THREE.ConeGeometry(0.085, 0.24, 4), [0, 0, 0.52], { rot: [HALF_PI, 0, 0] });
-  for (let k = 0; k < 8; k++) {
-    const seg = new THREE.TorusGeometry(0.17, 0.018, 6, 4, Math.PI / 4);
-    seg.rotateZ((k * Math.PI) / 4);
-    s.add(seg, [0, 0, 0.05], { tint: k % 4 === 1 ? red : undefined });
-  }
-  s.add(new THREE.BoxGeometry(0.34, 0.015, 0.02), [0, 0, 0.05]);
-  s.add(new THREE.BoxGeometry(0.015, 0.34, 0.02), [0, 0, 0.05]);
-  // the engine block, with a red band
-  s.add(new THREE.BoxGeometry(0.24, 0.15, 0.16), [0, 0, -0.42]);
-  s.add(new THREE.BoxGeometry(0.246, 0.156, 0.03), [0, 0, -0.37], { tint: red });
-  // the bridge tower
-  s.add(new THREE.BoxGeometry(0.05, 0.08, 0.1), [0, 0.09, -0.25]);
-  s.add(new THREE.BoxGeometry(0.12, 0.025, 0.05), [0, 0.135, -0.25]);
-  s.add(new THREE.BoxGeometry(0.1, 0.004, 0.006), [0, 0.135, -0.2245], { glow: windows });
-  s.add(new THREE.CylinderGeometry(0.032, 0.01, 0.012, 10), [0.045, 0.165, -0.27], { rot: [0.5, 0, 0.35] });
-  s.add(new THREE.CylinderGeometry(0.002, 0.002, 0.09, 3), [-0.035, 0.19, -0.26], { tint: DARK });
-  s.add(new THREE.SphereGeometry(0.022, 8, 6), [0, 0.055, 0.22], { scale: [1, 0.6, 1] });
-  s.add(new THREE.SphereGeometry(0.022, 8, 6), [0, -0.055, 0.02], { scale: [1, 0.6, 1] });
-  // a trench along the deck
-  s.trench([0, 0.051, 0.17], 0.36, 0.026, "y");
-  s.windows([0, 0.052, 0.17], 0.34, 14, windows, "y");
-  for (const side of [-1, 1]) {
-    // the hangar pods
-    s.add(new THREE.BoxGeometry(0.05, 0.06, 0.35), [side * 0.085, -0.01, -0.05]);
-    s.windows([side * 0.111, 0.0, -0.05], 0.3, 12, windows);
-    s.add(new THREE.BoxGeometry(0.004, 0.035, 0.08), [side * 0.0615, -0.01, 0.25], { glow: rgb(1.5, 1.05, 0.6) });
-    // a trench with two rows of windows along each side of the spine, a red stripe below it
-    s.trench([side * 0.0615, 0.034, 0.12], 0.52, 0.02, "x");
-    s.windows([side * 0.0625, 0.039, 0.12], 0.5, 24, windows);
-    s.windows([side * 0.0625, 0.029, 0.12], 0.5, 24, windows);
-    s.add(new THREE.BoxGeometry(0.004, 0.01, 0.2), [side * 0.0615, -0.038, 0.27], { tint: red });
-    s.add(new THREE.TorusGeometry(0.17, 0.007, 4, 28), [0, 0, 0.05 + side * 0.02], { glow: rgb(1.1, 0.55, 0.35) });
-  }
-  for (const [x, y, r] of CARRIER_NOZZLES) {
-    s.add(new THREE.CylinderGeometry(r + 0.006, r + 0.009, 0.035, 10), [x, y, -0.512], { rot: [HALF_PI, 0, 0], tint: DARK });
-    s.add(new THREE.CylinderGeometry(r, r, 0.01, 10), [x, y, -0.53], { rot: [HALF_PI, 0, 0], glow: ENGINE[0] });
-  }
-  s.plates(46, 0.12, 0.1, -0.34, 0.4);
-  s.greebles(30, 0.12, 0.1, -0.34, 0.38);
-  return s.build(CAPITAL_LEN);
-}
-
-/**
- * Raider cruiser: a block hull behind a wide front bar with turrets, decks stepping up to a command tower, trenches
- * with rows of cold windows, and a bank of cold engines.
- */
-function hammerShape() {
-  const s = new Shape(PAINT.cruiser, 71);
-  const windows = WINDOW.raider;
-  s.add(new THREE.BoxGeometry(0.16, 0.11, 0.7), [0, 0, -0.05]);
-  s.add(new THREE.BoxGeometry(0.5, 0.07, 0.12), [0, 0, 0.36]);
-  s.add(new THREE.BoxGeometry(0.12, 0.05, 0.4), [0, 0.075, -0.1]);
-  s.add(new THREE.BoxGeometry(0.08, 0.04, 0.2), [0, 0.115, -0.2]);
-  s.add(new THREE.BoxGeometry(0.06, 0.07, 0.07), [0, 0.165, -0.24]);
-  s.add(new THREE.BoxGeometry(0.1, 0.02, 0.04), [0, 0.205, -0.24]);
-  s.add(new THREE.BoxGeometry(0.085, 0.004, 0.004), [0, 0.205, -0.2185], { glow: windows });
-  s.add(new THREE.BoxGeometry(0.4, 0.004, 0.003), [0, 0, 0.4215], { glow: rgb(0.5, 1.6, 1.1) });
-  s.add(new THREE.BoxGeometry(0.1, 0.06, 0.008), [0, 0, -0.404], { tint: DARK });
-  // a keel below, a trench along the upper deck
-  s.add(new THREE.BoxGeometry(0.06, 0.03, 0.5), [0, -0.07, -0.02]);
-  s.trench([0, 0.101, 0.0], 0.18, 0.03, "y");
-  s.windows([0, 0.102, 0.0], 0.16, 8, windows, "y");
-  for (const side of [-1, 1]) {
-    s.add(new THREE.BoxGeometry(0.08, 0.1, 0.16), [side * 0.25, 0, 0.36], { tint: side < 0 ? MARK.raider : undefined });
-    s.add(new THREE.CylinderGeometry(0.04, 0.05, 0.3, 8), [side * 0.12, -0.02, -0.3], { rot: [HALF_PI, 0, 0] });
-    // trenches with windows along the hull and the deck above it
-    s.trench([side * 0.0815, 0.02, -0.02], 0.56, 0.024, "x");
-    s.windows([side * 0.0825, 0.026, -0.02], 0.54, 26, windows);
-    s.windows([side * 0.0825, 0.014, -0.02], 0.54, 26, windows);
-    s.windows([side * 0.0615, 0.075, -0.1], 0.36, 16, windows);
-    s.windows([side * 0.0415, 0.115, -0.2], 0.18, 8, windows);
-    s.windows([side * 0.2915, 0.01, 0.36], 0.14, 6, windows);
-    // turrets on the front bar
-    s.add(new THREE.CylinderGeometry(0.018, 0.022, 0.016, 8), [side * 0.17, 0.043, 0.36]);
-    s.add(new THREE.CylinderGeometry(0.003, 0.003, 0.05, 4), [side * 0.17, 0.05, 0.385], { rot: [HALF_PI, 0, 0], tint: DARK });
-  }
-  for (const [x, y, r] of CRUISER_NOZZLES) {
-    if (Math.abs(x) < 0.1) s.add(new THREE.CylinderGeometry(r + 0.002, r + 0.006, 0.06, 10), [x, y, -0.43], { rot: [HALF_PI, 0, 0], tint: DARK });
-    s.add(new THREE.CylinderGeometry(r, r, 0.02, 10), [x, y, -0.462], { rot: [HALF_PI, 0, 0], glow: ENGINE[1] });
-  }
-  s.plates(50, 0.16, 0.11, -0.36, 0.26);
-  s.greebles(34, 0.16, 0.11, -0.36, 0.26);
-  return s.build(CAPITAL_LEN);
-}
-
-/** the engine nozzles at the back of the two big ships (x, y, radius; length 1) */
-const CARRIER_NOZZLES: Vec3[] = [
-  [0, 0, 0.03],
-  [-0.075, 0, 0.03],
-  [0.075, 0, 0.03],
-  [-0.0375, 0.052, 0.016],
-  [0.0375, 0.052, 0.016],
-  [-0.0375, -0.052, 0.016],
-  [0.0375, -0.052, 0.016],
-];
-const CRUISER_NOZZLES: Vec3[] = [
-  [-0.12, -0.02, 0.032],
-  [0.12, -0.02, 0.032],
-  [-0.05, 0.022, 0.022],
-  [0.05, 0.022, 0.022],
-  [0, -0.03, 0.026],
-];
-
 const hullMaterial = (kind: Kind) =>
   new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: kind === 1 ? 0.55 : 0.5, metalness: kind === 1 ? 0.32 : 0.28 });
 
@@ -429,6 +163,15 @@ interface Chain {
   s: number;
 }
 
+/** a loop and the ships on it, front to back (arena units; x is pulled in on narrow screens) */
+interface ChainDef {
+  ships: Faction[];
+  center: Vec3;
+  amp: Vec3;
+  freq: Vec3;
+  speed: number;
+}
+
 interface Fighter {
   faction: Faction;
   kind: Kind;
@@ -440,6 +183,12 @@ interface Fighter {
   offset: THREE.Vector3 | null;
   chain: Chain;
   lag: number;
+  /** a reserve: only in the fight while the view is at a planet (see setCrowd) */
+  reserve: boolean;
+  /** a reserve out of the fight: not drawn, not hit, not aimed at, no respawn */
+  benched: boolean;
+  /** a reserve on its way out: seconds until it jumps away (0: it stays) */
+  leave: number;
   alive: boolean;
   hp: number;
   respawn: number;
@@ -465,7 +214,14 @@ interface Capital {
   base: THREE.Vector3;
   phase: number;
   axis: THREE.Vector3;
+  /** its length at full size (its hit capsule and its pick radius follow it) */
+  length: number;
+  /** how large it is drawn: 1 in the overview, smaller at a planet (the group's scale) */
+  size: number;
+  /** where its guns sit in its own frame, at full size (scaled by `size` when they fire) */
   turrets: THREE.Vector3[];
+  /** its engines in its own frame, at full size: each gets a soft glow around it (see draw) */
+  nozzles: { at: THREE.Vector3; r: number }[];
   cooldown: number;
 }
 
@@ -478,6 +234,8 @@ interface Bolt {
   life: number;
   len: number;
   width: number;
+  /** the size of the ship that fired it (the sparks where it hits match it) */
+  size: number;
   faction: Faction;
   heavy: boolean;
   color: THREE.Color;
@@ -519,6 +277,12 @@ export class Fleet {
   private time = 0;
   private spread = 1;
   private seed = 4242;
+  /** 0 in the overview, 1 at a planet (smoothed, see update) */
+  private near = 0;
+  /** how large the fighters are drawn, and with them their bolts, trails and sparks: 1 in the overview */
+  private fighterSize = 1;
+  /** whether the reserves are in the fight (see setCrowd) */
+  private crowd = false;
 
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
@@ -541,52 +305,51 @@ export class Fleet {
 
     // Loops for the dogfights (arena units; the arena is scaled to the view).
     // (each chain: pursuers close on the tail of the one ahead, the factions taking turns)
-    const chainDefs: { ships: Faction[]; center: Vec3; amp: Vec3; freq: Vec3; speed: number }[] = [
+    const chainDefs: ChainDef[] = [
       { ships: [1, 0, 1, 0], center: [0.1, 0.15, -0.1], amp: [1.75, 0.55, 0.9], freq: [1, 2, 1], speed: 0.225 },
       { ships: [0, 1, 0], center: [-0.2, -0.1, 0.25], amp: [1.35, 0.75, 1.0], freq: [1, 1.5, 2], speed: -0.245 },
       { ships: [1, 0, 1, 0], center: [0.3, 0.25, -0.6], amp: [1.6, 0.6, 0.8], freq: [2, 1, 1.5], speed: 0.15 },
     ];
     const defs = low ? chainDefs.slice(0, 2).map((c) => ({ ...c, ships: c.ships.slice(0, 3) })) : chainDefs;
     const slots = [0, 0];
-    for (const def of defs) {
-      const chain: Chain = {
-        center: new THREE.Vector3(...def.center),
-        amp: new THREE.Vector3(...def.amp),
-        freq: new THREE.Vector3(...def.freq),
-        phase: new THREE.Vector3(this.rand() * 6.28, this.rand() * 6.28, this.rand() * 6.28),
-        speed: def.speed,
-        s: this.rand() * 20,
-      };
-      this.chains.push(chain);
-      def.ships.forEach((faction, i) => {
-        this.fighters.push({
-          faction,
-          kind: faction,
-          slot: slots[faction]++,
-          star: 0,
-          offset: null,
-          chain,
-          lag: i * 0.105 + (i ? this.rand() * 0.02 : 0),
-          alive: true,
-          hp: 0,
-          respawn: 0,
-          arrive: 1,
-          pos: new THREE.Vector3(),
-          fwd: new THREE.Vector3(0, 0, 1),
-          left: new THREE.Vector3(1, 0, 0),
-          quat: new THREE.Quaternion(),
-          cooldown: this.rand(),
-          shots: 4,
-          pause: this.rand() * 1.5,
-          roll: 0,
-          rollWait: 2 + this.rand() * 4,
-          wobble: new THREE.Vector3(this.rand() * 6.28, this.rand() * 6.28, this.rand() * 6.28),
-          trail: new Float32Array(TRAIL_POINTS * 3),
-          trailCount: 0,
-          trailTimer: 0,
+    const addChains = (defs: ChainDef[], reserve: boolean) => {
+      for (const def of defs) {
+        const chain = this.chain(def);
+        this.chains.push(chain);
+        def.ships.forEach((faction, i) => {
+          this.fighters.push({
+            faction,
+            kind: faction,
+            slot: slots[faction]++,
+            star: 0,
+            offset: null,
+            chain,
+            lag: i * 0.105 + (i ? this.rand() * 0.02 : 0),
+            reserve,
+            benched: reserve,
+            leave: 0,
+            alive: !reserve,
+            hp: 0,
+            respawn: 0,
+            arrive: 1,
+            pos: new THREE.Vector3(),
+            fwd: new THREE.Vector3(0, 0, 1),
+            left: new THREE.Vector3(1, 0, 0),
+            quat: new THREE.Quaternion(),
+            cooldown: this.rand(),
+            shots: 4,
+            pause: this.rand() * 1.5,
+            roll: 0,
+            rollWait: 2 + this.rand() * 4,
+            wobble: new THREE.Vector3(this.rand() * 6.28, this.rand() * 6.28, this.rand() * 6.28),
+            trail: new Float32Array(TRAIL_POINTS * 3),
+            trailCount: 0,
+            trailTimer: 0,
+          });
         });
-      });
-    }
+      }
+    };
+    addChains(defs, false);
     this.fighters.forEach((f) => (f.hp = this.newHp()));
 
     // The star squadron's loops: empty until stars come in (setStars).
@@ -596,17 +359,26 @@ export class Fleet {
       { center: [0.25, -0.32, -0.35], amp: [1.4, 0.5, 0.85], freq: [1, 1, 2], speed: -0.14 },
     ];
     for (const def of starDefs) {
-      const chain: Chain = {
-        center: new THREE.Vector3(...def.center),
-        amp: new THREE.Vector3(...def.amp),
-        freq: new THREE.Vector3(...def.freq),
-        phase: new THREE.Vector3(this.rand() * 6.28, this.rand() * 6.28, this.rand() * 6.28),
-        speed: def.speed,
-        s: this.rand() * 20,
-      };
+      const chain = this.chain(def);
       this.chains.push(chain);
       this.starChains.push(chain);
     }
+
+    // The reserves: only in the fight while the view is at a planet (see setCrowd), where the ships are drawn
+    // smaller and the loops have room for a crowd. Their loops stay mostly in the free part of the screen, left of
+    // the planet's text: one just in front of the planet, the others beside it and behind it, at several depths.
+    // (they are created with dice of their own: the battle in the overview stays exactly as it was)
+    const reserveDefs: ChainDef[] = [
+      { ships: [0, 1, 0, 1], center: [-0.15, -0.05, 0.97], amp: [0.62, 0.42, 0.1], freq: [1, 2, 1], speed: 0.3 },
+      { ships: [1, 0, 1, 0, 1], center: [-0.1, 0.42, -1.05], amp: [1.2, 0.32, 0.4], freq: [1, 2, 1], speed: -0.19 },
+      { ships: [0, 1, 0, 1], center: [-0.62, 0, 0.1], amp: [0.42, 0.78, 0.5], freq: [2, 1, 1], speed: 0.24 },
+      { ships: [1, 0, 1, 0, 1], center: [-0.25, -0.5, -0.7], amp: [1.0, 0.28, 0.5], freq: [1, 1.5, 2], speed: 0.21 },
+      { ships: [0, 1, 0, 1], center: [0.05, -0.05, -1.65], amp: [1.35, 0.7, 0.3], freq: [1, 2, 1.5], speed: -0.15 },
+    ];
+    const seed = this.seed;
+    this.seed = 9157;
+    addChains(low ? reserveDefs.slice(0, 2).map((c) => ({ ...c, ships: c.ships.slice(0, 4) })) : reserveDefs, true);
+    this.seed = seed;
 
     const hullMaterials = [hullMaterial(0), hullMaterial(1), hullMaterial(2)];
     const glowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -623,19 +395,12 @@ export class Fleet {
       this.meshes.push({ hull, glow });
     }
 
-    // The two big ships, further back, facing each other at an angle.
-    const capitalShapes = [carrierShape(), hammerShape()];
-    const capitalDefs: { base: Vec3; yaw: number; turrets: Vec3[] }[] = [
-      {
-        base: [-1.95, 0.5, -2.3],
-        yaw: HALF_PI - 0.42,
-        turrets: [[0, 0.06, 0.22], [0, 0.06, -0.08], [0, -0.06, 0.02], [0.08, 0, 0.3]],
-      },
-      {
-        base: [2.05, -0.38, -2.7],
-        yaw: -HALF_PI + 0.42,
-        turrets: [[0, 0.14, -0.12], [0.17, 0.06, 0.4], [-0.17, 0.06, 0.4], [0, -0.07, 0.0]],
-      },
+    // The two big ships (see capitalShips.ts), further back, facing each other at an angle: turned a little away
+    // from the camera, so their engines show, and tilted so it sees some of their decks.
+    const capitalShapes = [patrolCapital(CAPITAL_LEN), raiderCapital(CAPITAL_LEN)];
+    const capitalDefs: { base: Vec3; rot: Vec3 }[] = [
+      { base: [-1.95, 0.5, -2.3], rot: [0.22, HALF_PI + 0.8, 0] },
+      { base: [2.05, -0.38, -2.7], rot: [0.3, -HALF_PI - 0.8, 0] },
     ];
     capitalDefs.forEach((def, i) => {
       const faction = i as Faction;
@@ -643,7 +408,7 @@ export class Fleet {
       const hull = new THREE.Mesh(capitalShapes[i].hull, hullMaterials[faction]);
       const glow = new THREE.Mesh(capitalShapes[i].glow, glowMaterial);
       group.add(hull, glow);
-      group.rotation.set(0.04 * (i ? -1 : 1), def.yaw, 0.06 * (i ? 1 : -1));
+      group.rotation.set(...def.rot);
       group.position.set(...def.base);
       this.group.add(group);
       this.capitals.push({
@@ -652,12 +417,16 @@ export class Fleet {
         base: new THREE.Vector3(...def.base),
         phase: i * 2.1,
         axis: new THREE.Vector3(),
-        turrets: def.turrets.map((t) => new THREE.Vector3(...t).multiplyScalar(CAPITAL_LEN)),
+        length: CAPITAL_LEN,
+        size: 1,
+        turrets: capitalShapes[i].turrets.map((t) => new THREE.Vector3(...t).multiplyScalar(CAPITAL_LEN)),
+        nozzles: capitalShapes[i].nozzles.map((n) => ({ at: new THREE.Vector3(...n.at).multiplyScalar(CAPITAL_LEN), r: n.r * CAPITAL_LEN })),
         cooldown: 0.5 + this.rand() * 1.5,
       });
     });
 
-    for (let i = 0; i < 240; i++) {
+    // (room for the crowd at a planet)
+    for (let i = 0; i < 400; i++) {
       this.bolts.push({
         alive: false,
         p: new THREE.Vector3(),
@@ -667,6 +436,7 @@ export class Fleet {
         life: 0,
         len: 0,
         width: 0,
+        size: 1,
         faction: 0,
         heavy: false,
         color: LASER[0],
@@ -687,17 +457,31 @@ export class Fleet {
       });
     }
 
-    // (room for every fighter there can be, the star squadron at full strength included)
+    // (room for every fighter there can be, the reserves and the star squadron at full strength included)
     const fighters = this.fighters.length + this.starCapacity;
     this.trailBatch = new StreakBatch(fighters * TRAIL_POINTS * 2, { minPx: 1.2 });
     this.boltBatch = new StreakBatch(this.bolts.length + fighters, { core: 1.5, minPx: 1.8 });
-    this.glows = new GlowPoints(this.particles.length, { minPx: 2 });
+    // (and the glow around the big ships' engines)
+    const nozzles = this.capitals.reduce((n, c) => n + c.nozzles.length, 0);
+    this.glows = new GlowPoints(this.particles.length + nozzles, { minPx: 2 });
     this.group.add(this.trailBatch.mesh, this.boltBatch.mesh, this.glows.points);
   }
 
   private rand() {
     this.seed = (this.seed * 16807) % 2147483647;
     return (this.seed - 1) / 2147483646;
+  }
+
+  /** A loop from its definition, starting at a random place. */
+  private chain(def: { center: Vec3; amp: Vec3; freq: Vec3; speed: number }): Chain {
+    return {
+      center: new THREE.Vector3(...def.center),
+      amp: new THREE.Vector3(...def.amp),
+      freq: new THREE.Vector3(...def.freq),
+      phase: new THREE.Vector3(this.rand() * 6.28, this.rand() * 6.28, this.rand() * 6.28),
+      speed: def.speed,
+      s: this.rand() * 20,
+    };
   }
 
   private newHp() {
@@ -720,7 +504,7 @@ export class Fleet {
     for (let i = squadron.length; i < want; i++) this.fighters.push(this.starFighter(i, arriving));
     if (want < squadron.length) {
       const leaving = new Set(squadron.slice(want));
-      for (const f of leaving) if (f.alive) this.spawnParticle(f.pos, this.pv.set(0, 0, 0), 0.3, 0.12, 1, 0, ARRIVE, 1.2, true);
+      for (const f of leaving) if (f.alive) this.jumpFlash(f.pos);
       this.fighters = this.fighters.filter((f) => !leaving.has(f));
     }
   }
@@ -740,6 +524,9 @@ export class Fleet {
       offset: new THREE.Vector3(side * row * 1.15, row * 0.16, -row).multiplyScalar(FIGHTER_LEN),
       chain: this.starChains[flight % this.starChains.length],
       lag: Math.floor(flight / this.starChains.length) * 0.55,
+      reserve: false,
+      benched: false,
+      leave: 0,
       alive: true,
       hp: this.newHp(),
       respawn: 0,
@@ -796,13 +583,26 @@ export class Fleet {
         star = which;
       }
     };
-    for (const f of this.fighters) if (f.alive && f.arrive >= 1) test(f.pos, FIGHTER_LEN * 0.6, f.star);
-    for (const c of this.capitals) test(c.group.position, CAPITAL_LEN * 0.42, 0);
+    for (const f of this.fighters) if (f.alive && f.arrive >= 1) test(f.pos, FIGHTER_LEN * 0.6 * this.fighterSize, f.star);
+    for (const c of this.capitals) test(c.group.position, c.length * c.size * 0.42, 0);
     return best < Infinity ? { distance: best, star } : null;
   }
 
-  update(realDt: number, camera: THREE.PerspectiveCamera, target: THREE.Vector3, warp: number) {
+  /** `near`: how close the view is to a planet (0 in the overview, 1 at a planet) */
+  update(realDt: number, camera: THREE.PerspectiveCamera, target: THREE.Vector3, warp: number, near: number) {
     if (!this.enabled) return;
+    // At a planet the fighters and everything at their scale are drawn smaller, the big ships a little less.
+    // (smoothed, so a jump in the journey never shows as a jump in size; it settles exactly, so the overview is
+    // drawn at full size)
+    this.near = this.placed ? this.near + (near - this.near) * (1 - Math.exp(-realDt * 3)) : near;
+    if (Math.abs(near - this.near) < 1e-3) this.near = near;
+    this.fighterSize = THREE.MathUtils.lerp(1, NEAR_FIGHTER_SIZE, this.near);
+    const capitalSize = THREE.MathUtils.lerp(1, NEAR_CAPITAL_SIZE, this.near);
+    for (const c of this.capitals) c.size = capitalSize;
+    // The reserves join at a planet and leave toward the overview, with room between the two: flying past a
+    // planet or scrolling a little doesn't send them back and forth.
+    if (!this.crowd && this.near > 0.6) this.setCrowd(true);
+    else if (this.crowd && this.near < 0.4) this.setCrowd(false);
     this.follow(realDt, camera, target, warp);
     this.slow += (this.slowTarget - this.slow) * (1 - Math.exp(-realDt * 6));
     const dt = realDt * (1 - 0.8 * this.slow);
@@ -814,6 +614,27 @@ export class Fleet {
     this.updateBolts(dt);
     this.updateParticles(dt);
     this.draw();
+  }
+
+  /**
+   * The reserves join the fight (one after another, each dropping out of hyperspace at its place in its loop) or
+   * leave it (jumping away one after another; those not back yet simply stay away).
+   */
+  private setCrowd(on: boolean) {
+    this.crowd = on;
+    let n = 0;
+    for (const f of this.fighters) {
+      if (!f.reserve) continue;
+      if (on) {
+        // (one about to leave stays)
+        f.leave = 0;
+        if (!f.benched) continue;
+        // (over about a second and a half, the loops mixed: steps of the golden ratio)
+        f.benched = false;
+        f.respawn = 0.1 + ((n++ * 0.618034) % 1) * 1.4;
+      } else if (f.alive) f.leave = 0.05 + this.rand() * 0.6;
+      else f.benched = true;
+    }
   }
 
   // ---------- the arena follows the view ----------
@@ -854,6 +675,19 @@ export class Fleet {
   }
 
   private updateFighter(f: Fighter, dt: number) {
+    // (a reserve out of the fight waits until it is called in)
+    if (f.benched) return;
+    if (f.leave > 0) {
+      f.leave -= dt;
+      if (f.leave <= 0) {
+        // Its turn is over: it jumps away (unless it is gone already) and waits for the next planet.
+        if (f.alive) this.jumpFlash(f.pos);
+        f.alive = false;
+        f.benched = true;
+        f.leave = 0;
+        return;
+      }
+    }
     if (!f.alive) {
       f.respawn -= dt;
       if (f.respawn > 0) return;
@@ -868,9 +702,11 @@ export class Fleet {
     this.curve(f.chain, f.chain.s - f.lag * Math.sign(f.chain.speed), f.pos, vel, acc);
     const t = this.time;
     const w = f.wobble;
-    f.pos.x += Math.sin(t * 1.7 + w.x) * 0.025;
-    f.pos.y += Math.sin(t * 2.3 + w.y) * 0.02;
-    f.pos.z += Math.sin(t * 1.3 + w.z) * 0.025;
+    // (a smaller ship sways, weaves and keeps formation on a smaller scale)
+    const k = this.fighterSize;
+    f.pos.x += Math.sin(t * 1.7 + w.x) * 0.025 * k;
+    f.pos.y += Math.sin(t * 2.3 + w.y) * 0.02 * k;
+    f.pos.z += Math.sin(t * 1.3 + w.z) * 0.025 * k;
 
     const fwd = f.fwd.copy(vel).normalize();
     // Bank into the turn: the up vector leans toward the centre of the curve.
@@ -882,13 +718,13 @@ export class Fleet {
     left.normalize();
     up.crossVectors(fwd, left);
     // (the star squadron keeps its place in the formation, in the frame of the leader's path)
-    if (f.offset) f.pos.addScaledVector(left, f.offset.x).addScaledVector(up, f.offset.y).addScaledVector(fwd, f.offset.z);
+    if (f.offset) f.pos.addScaledVector(left, f.offset.x * k).addScaledVector(up, f.offset.y * k).addScaledVector(fwd, f.offset.z * k);
     // Jinking: every ship weaves from side to side, banking with it, to spoil the aim of the one behind it
     // (the squadron less, it keeps formation).
     const jink = f.kind === 2 ? 0.35 : 1;
     const jx = t * (2.1 + w.x * 0.25) + w.y;
     const jy = t * (1.6 + w.z * 0.2) + w.x;
-    f.pos.addScaledVector(left, Math.sin(jx) * 0.024 * jink).addScaledVector(up, Math.sin(jy) * 0.014 * jink);
+    f.pos.addScaledVector(left, Math.sin(jx) * 0.024 * jink * k).addScaledVector(up, Math.sin(jy) * 0.014 * jink * k);
     this.mat.makeBasis(left, up, fwd);
     f.quat.setFromRotationMatrix(this.mat);
     f.quat.multiply(this.q.setFromAxisAngle(this.tmp.set(0, 0, 1), -Math.cos(jx) * 0.45 * jink));
@@ -906,7 +742,7 @@ export class Fleet {
         f.quat.multiply(this.q.setFromAxisAngle(this.tmp.set(0, 0, 1), e * Math.PI * 2));
       }
     }
-    if (f.arrive === 0) this.spawnParticle(f.pos, this.pv.set(0, 0, 0), 0.3, 0.12, 1, 0, ARRIVE, 1.2, true);
+    if (f.arrive === 0) this.jumpFlash(f.pos);
     if (f.arrive < 1) f.arrive = Math.min(1, f.arrive + dt / 0.35);
 
     // engine trail
@@ -925,7 +761,7 @@ export class Fleet {
   private enginePoint(f: Fighter, out: THREE.Vector3) {
     return out
       .copy(ENGINE_POINT[f.kind])
-      .multiplyScalar(FIGHTER_LEN)
+      .multiplyScalar(FIGHTER_LEN * this.fighterSize)
       .applyQuaternion(f.quat)
       .add(f.pos);
   }
@@ -943,7 +779,7 @@ export class Fleet {
       if (!o.alive || o.faction === f.faction) continue;
       const to = this.tmp.copy(o.pos).sub(f.pos);
       const d = to.length();
-      if (d > 1.0 || d < 0.08) continue;
+      if (d > 1.0 || d < 0.08 * this.fighterSize) continue;
       const aim = to.dot(f.fwd) / d;
       if (aim < 0.9) continue;
       const score = aim - d * 0.25;
@@ -961,9 +797,10 @@ export class Fleet {
     dir.normalize();
     // (twin guns: both sides fire together)
     const [gx, gz] = GUNS[f.kind];
+    const len = FIGHTER_LEN * this.fighterSize;
     for (const side of [-1, 1]) {
-      const gun = this.tmp3.copy(f.left).multiplyScalar(side * gx * FIGHTER_LEN).addScaledVector(f.fwd, gz * FIGHTER_LEN).add(f.pos);
-      this.spawnBolt(gun, dir, f.faction, false, LASER[f.kind]);
+      const gun = this.tmp3.copy(f.left).multiplyScalar(side * gx * len).addScaledVector(f.fwd, gz * len).add(f.pos);
+      this.spawnBolt(gun, dir, f.faction, false, this.fighterSize, LASER[f.kind]);
       this.spawnParticle(gun, this.pv.set(0, 0, 0), 0.06, 0.02, 0, 0, LASER[f.kind], 0.8, true);
     }
     f.cooldown = 0.15 + this.rand() * 0.1;
@@ -984,6 +821,7 @@ export class Fleet {
         c.base.y + Math.sin(t * 0.06 + c.phase) * 0.04,
         c.base.z + Math.cos(t * 0.04 + c.phase) * 0.1,
       );
+      g.scale.setScalar(c.size);
       c.axis.set(0, 0, 1).applyQuaternion(g.quaternion);
     }
     for (const c of this.capitals) {
@@ -992,20 +830,23 @@ export class Fleet {
       c.cooldown = 0.35 + this.rand() * 1.3;
       const other = this.capitals[c.faction === 0 ? 1 : 0];
       if (!other) continue;
-      const from = this.tmp.copy(c.turrets[Math.floor(this.rand() * c.turrets.length)]).applyQuaternion(c.group.quaternion).add(c.group.position);
+      // (from one of its guns, somewhere along the other's hull: both as large as they are drawn)
+      const turret = c.turrets[Math.floor(this.rand() * c.turrets.length)];
+      const from = this.tmp.copy(turret).multiplyScalar(c.size).applyQuaternion(c.group.quaternion).add(c.group.position);
       const to = this.tmp2
         .copy(other.group.position)
-        .addScaledVector(other.axis, (this.rand() - 0.5) * 0.7 * CAPITAL_LEN)
-        .add(this.tmp3.set(this.rand() - 0.5, this.rand() - 0.5, this.rand() - 0.5).multiplyScalar(0.07));
+        .addScaledVector(other.axis, (this.rand() - 0.5) * 0.7 * other.length * other.size)
+        .add(this.tmp3.set(this.rand() - 0.5, this.rand() - 0.5, this.rand() - 0.5).multiplyScalar(0.07 * other.size));
       const dir = to.sub(from).normalize();
-      this.spawnBolt(from, dir, c.faction, true);
-      this.spawnParticle(from, this.tmp3.set(0, 0, 0), 0.12, 0.05, 0, 0, LASER[c.faction], 1, true);
+      this.spawnBolt(from, dir, c.faction, true, c.size);
+      this.spawnParticle(from, this.tmp3.set(0, 0, 0), 0.12, 0.05, 0, 0, LASER[c.faction], 1, true, c.size);
     }
   }
 
   // ---------- bolts ----------
 
-  private spawnBolt(from: THREE.Vector3, dir: THREE.Vector3, faction: Faction, heavy: boolean, color = LASER[faction]) {
+  /** `size`: the size of the ship that fires it (the bolt is drawn to match) */
+  private spawnBolt(from: THREE.Vector3, dir: THREE.Vector3, faction: Faction, heavy: boolean, size: number, color = LASER[faction]) {
     const b = this.bolts.find((x) => !x.alive);
     if (!b) return;
     b.alive = true;
@@ -1013,16 +854,20 @@ export class Fleet {
     b.p.copy(from);
     b.prev.copy(from);
     b.dir.copy(dir);
-    b.speed = heavy ? HEAVY_SPEED : BOLT_SPEED;
+    // (a small fighter's bolts fly a little slower, as far as ever: the ones they chase are no closer)
+    const pace = heavy ? 1 : Math.sqrt(size);
+    b.speed = (heavy ? HEAVY_SPEED : BOLT_SPEED) * pace;
     // (short, thick bolts with a white-hot core)
-    b.life = heavy ? 4 : 0.62;
-    b.len = heavy ? 0.24 : 0.1;
-    b.width = heavy ? 0.022 : 0.014;
+    b.life = (heavy ? 4 : 0.62) / pace;
+    b.len = (heavy ? 0.24 : 0.1) * size;
+    b.width = (heavy ? 0.022 : 0.014) * size;
+    b.size = size;
     b.faction = faction;
     b.heavy = heavy;
   }
 
   private updateBolts(dt: number) {
+    const hit = HIT_RADIUS * this.fighterSize;
     for (const b of this.bolts) {
       if (!b.alive) continue;
       b.life -= dt;
@@ -1035,7 +880,7 @@ export class Fleet {
       if (!b.heavy) {
         for (const f of this.fighters) {
           if (!f.alive || f.faction === b.faction || f.arrive < 1) continue;
-          if (segmentDistanceSq(f.pos, b.prev, b.p, this.tmp) < HIT_RADIUS * HIT_RADIUS) {
+          if (segmentDistanceSq(f.pos, b.prev, b.p, this.tmp) < hit * hit) {
             b.alive = false;
             this.hitFighter(f, b);
             break;
@@ -1045,12 +890,13 @@ export class Fleet {
       }
       for (const c of this.capitals) {
         if (c.faction === b.faction) continue;
-        const a = this.tmp2.copy(c.group.position).addScaledVector(c.axis, 0.45 * CAPITAL_LEN);
-        const z = this.tmp3.copy(c.group.position).addScaledVector(c.axis, -0.45 * CAPITAL_LEN);
-        const r = 0.065 * CAPITAL_LEN;
-        if (segmentsClose(b.p, a, z, r)) {
+        // (a capsule along its spine, as large as the ship is drawn)
+        const len = c.length * c.size;
+        const a = this.tmp2.copy(c.group.position).addScaledVector(c.axis, 0.45 * len);
+        const z = this.tmp3.copy(c.group.position).addScaledVector(c.axis, -0.45 * len);
+        if (segmentsClose(b.p, a, z, 0.065 * len)) {
           b.alive = false;
-          this.impact(b.p, b.faction, b.heavy ? 1 : 0.45);
+          this.impact(b.p, b.faction, b.heavy ? 1 : 0.45, b.size);
           break;
         }
       }
@@ -1058,7 +904,7 @@ export class Fleet {
   }
 
   private hitFighter(f: Fighter, b: Bolt) {
-    this.impact(b.p, b.faction, 0.35);
+    this.impact(b.p, b.faction, 0.35, b.size);
     if (--f.hp > 0) return;
     this.explode(f.pos, f.faction);
     f.alive = false;
@@ -1067,6 +913,10 @@ export class Fleet {
 
   // ---------- sparks, fire, explosions ----------
 
+  /**
+   * `scale`: the size of the ship it comes from (a fighter's by default); its size and its speed follow it, so the
+   * sparks and explosions of a small ship stay small.
+   */
   private spawnParticle(
     p: THREE.Vector3,
     v: THREE.Vector3,
@@ -1077,6 +927,7 @@ export class Fleet {
     color: THREE.Color,
     intensity: number,
     flash = false,
+    scale = this.fighterSize,
   ) {
     const all = this.particles;
     let q: Particle | null = null;
@@ -1091,9 +942,9 @@ export class Fleet {
     if (!q) return;
     q.alive = true;
     q.p.copy(p);
-    q.v.copy(v);
+    q.v.copy(v).multiplyScalar(scale);
     q.life = q.max = life;
-    q.size = size;
+    q.size = size * scale;
     q.grow = grow;
     q.drag = drag;
     q.color.copy(color).multiplyScalar(intensity);
@@ -1107,14 +958,20 @@ export class Fleet {
     return out.set(r * Math.cos(a), z, r * Math.sin(a));
   }
 
-  private impact(p: THREE.Vector3, faction: Faction, power: number) {
+  /** `size`: the size of the bolt that hit (see Bolt) */
+  private impact(p: THREE.Vector3, faction: Faction, power: number, size: number) {
     const v = this.pv;
-    this.spawnParticle(p, v.set(0, 0, 0), 0.14, 0.045 * (0.6 + power), 1.2, 0, WHITE_HOT, 1.1, true);
+    this.spawnParticle(p, v.set(0, 0, 0), 0.14, 0.045 * (0.6 + power), 1.2, 0, WHITE_HOT, 1.1, true, size);
     const n = Math.round(5 + power * 10);
     for (let i = 0; i < n; i++) {
       this.randomDir(v).multiplyScalar(0.25 + this.rand() * 0.6 * (0.5 + power));
-      this.spawnParticle(p, v, 0.25 + this.rand() * 0.35, 0.012, 0, 2.5, i % 2 ? LASER[faction] : SPARK, 1);
+      this.spawnParticle(p, v, 0.25 + this.rand() * 0.35, 0.012, 0, 2.5, i % 2 ? LASER[faction] : SPARK, 1, false, size);
     }
+  }
+
+  /** the flash of a fighter dropping out of hyperspace or jumping away */
+  private jumpFlash(p: THREE.Vector3) {
+    this.spawnParticle(p, this.pv.set(0, 0, 0), 0.3, 0.12, 1, 0, ARRIVE, 1.2, true);
   }
 
   private explode(p: THREE.Vector3, faction: Faction) {
@@ -1175,26 +1032,39 @@ export class Fleet {
     this.trailBatch.begin();
     this.glows.begin();
 
+    // A soft glow around the big ships' engines (it shows without the bloom of large screens too), the brighter the
+    // more they face the camera (the arena's +z).
+    for (const c of this.capitals) {
+      const facing = Math.max(0, -c.axis.z);
+      const light = ENGINE[c.faction];
+      for (const n of c.nozzles) {
+        const p = this.tmp.copy(n.at).multiplyScalar(c.size).applyQuaternion(c.group.quaternion).add(c.group.position);
+        this.glows.push(p.x, p.y, p.z, light.r, light.g, light.b, 0.2 + 0.3 * facing, n.r * c.size * 5);
+      }
+    }
+
+    const k = this.fighterSize;
     for (const f of this.fighters) {
       if (!f.alive) continue;
       const grow = THREE.MathUtils.smoothstep(f.arrive, 0, 0.6);
       // (the star squadron a little larger: the visitors' ships should be easy to find)
-      this.mat.compose(f.pos, f.quat, this.scale.setScalar(Math.max(grow, 0.001) * (f.kind === 2 ? 1.2 : 1)));
+      this.mat.compose(f.pos, f.quat, this.scale.setScalar(Math.max(grow, 0.001) * (f.kind === 2 ? 1.2 : 1) * k));
       const m = this.meshes[f.kind];
       m.hull.setMatrixAt(f.slot, this.mat);
       m.glow.setMatrixAt(f.slot, this.mat);
 
       // the jump back in: a bright line that shrinks into the ship
       if (f.arrive < 1) {
-        const tail = this.tmp.copy(f.pos).addScaledVector(f.fwd, -0.8 * (1 - f.arrive));
-        this.boltBatch.push(f.pos.x, f.pos.y, f.pos.z, tail.x, tail.y, tail.z, ARRIVE, 1 - f.arrive, 0.02, 0.004, 0.1);
+        const tail = this.tmp.copy(f.pos).addScaledVector(f.fwd, -0.8 * (1 - f.arrive) * k);
+        this.boltBatch.push(f.pos.x, f.pos.y, f.pos.z, tail.x, tail.y, tail.z, ARRIVE, 1 - f.arrive, 0.02 * k, 0.004 * k, 0.1);
       }
 
       // trails: back along the recent path (kept for the middle of the stern, shifted out to each engine)
       const offsets = TRAILS[f.kind];
-      const w = offsets.length > 1 ? 0.014 : 0.018;
+      const w = (offsets.length > 1 ? 0.014 : 0.018) * k;
+      const edge = 0.002 * k;
       for (const ox of offsets) {
-        const shift = this.tmp2.copy(f.left).multiplyScalar(ox * FIGHTER_LEN);
+        const shift = this.tmp2.copy(f.left).multiplyScalar(ox * FIGHTER_LEN * k);
         const head = this.enginePoint(f, this.tmp).add(shift);
         let px = head.x;
         let py = head.y;
@@ -1206,7 +1076,7 @@ export class Fleet {
           const z = f.trail[i * 3 + 2] + shift.z;
           const a0 = 1 - i / TRAIL_POINTS;
           const a1 = 1 - (i + 1) / TRAIL_POINTS;
-          this.trailBatch.push(px, py, pz, x, y, z, TRAIL[f.kind], 0.5 * a0 * grow, w * a0 + 0.002, w * a1 + 0.002, a1 / Math.max(a0, 1e-3));
+          this.trailBatch.push(px, py, pz, x, y, z, TRAIL[f.kind], 0.5 * a0 * grow, w * a0 + edge, w * a1 + edge, a1 / Math.max(a0, 1e-3));
           px = x;
           py = y;
           pz = z;

@@ -36,13 +36,13 @@ export const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(()
 export const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
 let toastTimer = 0;
-export function toast(message: string) {
+export function toast(message: string, ms = 2200) {
   const el = document.getElementById("toast");
   if (!el) return;
   el.textContent = message;
   el.classList.add("is-on");
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => el.classList.remove("is-on"), 2200);
+  toastTimer = window.setTimeout(() => el.classList.remove("is-on"), ms);
 }
 
 export async function copyText(text: string) {

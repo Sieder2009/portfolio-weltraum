@@ -7,18 +7,22 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { PlanetBody, type BodyDef } from "./bodies";
 import { CameraRig, type Frame, type Journey } from "./cameraRig";
 import { Fleet } from "./fleet";
+import { GazerStars, type GazerScreen } from "./gazerStars";
+import type { GazerStar } from "../ui/starKinds";
 import { resolution } from "./fx";
 import { Hyperspace, HyperspaceShader } from "./hyperspace";
 import { NameIntro, type NameIntroOptions } from "./nameIntro";
 import { Sun } from "./sun";
-import { bakeDensity, bakeNebula, createSky, createStars, ShootingStars, type SkyFrame, type StarLayer } from "./sky";
+import { bakeDensity, bakeNebula, clearStarsAround, createSky, createStars, ShootingStars, type SkyFrame, type StarLayer } from "./sky";
 
 export type PickTarget =
   | { type: "sun" }
   | { type: "planet"; index: number }
   | { type: "moon"; index: number; projectId: string }
   /** a ship of the background battle (opens the mini game); `star`: a ship of the star squadron, for that star */
-  | { type: "ship"; star?: number };
+  | { type: "ship"; star?: number }
+  /** the star in the sky of someone who starred the repository on GitHub */
+  | { type: "gazer"; index: number };
 
 export interface ScreenPoint {
   x: number;
@@ -36,6 +40,9 @@ export interface LabelFrame {
   focused: number | null;
   /** 0 in the overview, 1 at a planet */
   closeness: number;
+  /** the stars of the people who starred the repository, and how much their names show (0…1) */
+  gazers: GazerScreen[];
+  gazerFade: number;
 }
 
 export interface UniverseOptions {
@@ -69,7 +76,8 @@ const samePick = (a: PickTarget | null, b: PickTarget | null) =>
     a.type === b.type &&
     (a.type !== "planet" || a.index === (b as { index: number }).index) &&
     (a.type !== "moon" || a.projectId === (b as { projectId: string }).projectId) &&
-    (a.type !== "ship" || a.star === (b as { star?: number }).star));
+    (a.type !== "ship" || a.star === (b as { star?: number }).star) &&
+    (a.type !== "gazer" || a.index === (b as { index: number }).index));
 
 export function webglAvailable() {
   try {
@@ -94,6 +102,9 @@ export class Universe {
   private dust!: StarLayer;
   private skyTime = 0;
   private meteors = new ShootingStars();
+  private gazers = new GazerStars();
+  /** the overview's framing the sky was laid out for (the stars of the stargazers go into its free sky) */
+  private overviewFrame: Frame | null = null;
   private hyperspace!: Hyperspace;
   private hyperPass: ShaderPass | null = null;
   private fleet!: Fleet;
@@ -127,6 +138,7 @@ export class Universe {
   private highlightedMoon: string | null = null;
   private frame: Frame = { width: 1, height: 1, offsetX: 0, offsetY: 0, freeWidth: 1, freeHeight: 1 };
   private projected = new THREE.Vector3();
+  private gazerPoint = new THREE.Vector3();
   private labelFrame: LabelFrame;
 
   constructor(opts: UniverseOptions) {
@@ -152,7 +164,15 @@ export class Universe {
     this.rig = new CameraRig(window.innerWidth / window.innerHeight);
     this.rig.reducedMotion = opts.reducedMotion;
     this.sun = new Sun(SUN_RADIUS, this.octaves);
-    this.labelFrame = { sun: { x: 0, y: 0, r: 0, visible: false }, planets: [], moons: [], focused: null, closeness: 0 };
+    this.labelFrame = {
+      sun: { x: 0, y: 0, r: 0, visible: false },
+      planets: [],
+      moons: [],
+      focused: null,
+      closeness: 0,
+      gazers: [],
+      gazerFade: 0,
+    };
   }
 
   /** Builds the scene step by step (the loader shows the progress). */
@@ -168,7 +188,7 @@ export class Universe {
     const density = bakeDensity(this.renderer, this.octaves, frame);
     this.bandStars = createStars(low ? 12000 : 34000, { seed: 11, density, blackHole: frame.blackHole });
     this.dust = createStars(low ? 500 : 1100, { near: true, seed: 3 });
-    this.scene.add(this.stars.points, this.bandStars.points, this.dust.points, this.meteors.group);
+    this.scene.add(this.stars.points, this.bandStars.points, this.dust.points, this.meteors.group, this.gazers.points);
     await tick();
 
     progress(0.25, "Milchstraße wird gemalt");
@@ -403,6 +423,7 @@ export class Universe {
    * It stays fixed in the world afterwards.
    */
   placeBlackHole(frame: Frame) {
+    this.overviewFrame = frame;
     const bh = this.blackHoleFor(frame);
     const sky = (this.sky.material as THREE.ShaderMaterial).uniforms;
     sky.uBhDir.value.copy(bh.dir);
@@ -415,7 +436,112 @@ export class Universe {
     }
   }
 
-  /** 0…1, how deep in hyperspace the camera is */
+  /**
+   * The stars of the people who starred the repository on GitHub. Each keeps its place in the overview's free
+   * sky (the older ones first, so a new star never pushes an old one away). `fresh`: GitHub names whose stars
+   * flare up now. `layout`: places of their own (fractions of the free area from its centre), `scale` for the
+   * size (the gallery of all kinds).
+   */
+  setGazers(
+    stars: GazerStar[],
+    opts: { fresh?: Set<string>; layout?: [number, number][]; scale?: number; avoid?: { left: number; top: number; right: number; bottom: number }[] } = {},
+  ) {
+    const frame = this.overviewFrame ?? this.frame;
+    const view = this.rig.overviewView(frame);
+    const scale = opts.scale ?? (Math.min(frame.width, frame.height) < 600 ? 0.72 : 1);
+    const fw = frame.freeWidth;
+    const fh = frame.freeHeight;
+
+    // Everything below is in pixels of the overview, from the middle of its free area (x right, y up).
+    const cam = this.rig.overviewPosition(frame);
+    const toScreen = (p: THREE.Vector3) => {
+      const d = p.clone().sub(cam);
+      const z = d.dot(view.dir);
+      return { x: (d.dot(view.right) / z) * view.focal, y: (d.dot(view.up) / z) * view.focal, dist: d.length() };
+    };
+    // The planets' orbits as seen in the overview: no star sits on a track where a planet passes in front of it.
+    const tracks: { ax: number; ay: number; bx: number; by: number; pad: number }[] = [];
+    for (const b of this.bodies) {
+      b.pivot.updateMatrixWorld(true);
+      const pos = b.orbitLine.geometry.getAttribute("position");
+      const m = b.orbitLine.matrixWorld;
+      const pts = [];
+      for (let i = 0; i < pos.count; i += 2) pts.push(toScreen(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(m)));
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const q = pts[(i + 1) % pts.length];
+        // (as wide as the planet looks there, its rings and moons included)
+        const pad = (b.frameRadius / p.dist) * view.focal + 8;
+        tracks.push({ ax: p.x, ay: p.y, bx: q.x, by: q.y, pad });
+      }
+    }
+    const segDist = (x: number, y: number, t: (typeof tracks)[number]) => {
+      const dx = t.bx - t.ax;
+      const dy = t.by - t.ay;
+      const k = THREE.MathUtils.clamp(((x - t.ax) * dx + (y - t.ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+      return Math.hypot(x - t.ax - dx * k, y - t.ay - dy * k);
+    };
+    const sun = toScreen(new THREE.Vector3());
+    const bh = view.portrait ? { x: 0.3 * fw, y: 0.41 * fh } : { x: 0.34 * fw, y: 0.35 * fh };
+    const keepOut = [
+      { x: sun.x, y: sun.y, r: (SUN_RADIUS * 2.2 * view.focal) / sun.dist + 20 },
+      { x: bh.x, y: bh.y, r: (view.portrait ? 0.1 : 0.12) * Math.min(fw, fh) },
+    ];
+    // the text and the controls on top of the scene (screen rectangles, turned into the same pixels)
+    const cx = frame.width / 2 - frame.offsetX;
+    const cy = frame.height / 2 - frame.offsetY;
+    const boxes = (opts.avoid ?? []).map((r) => ({ x0: r.left - cx, x1: r.right - cx, y0: cy - r.bottom, y1: cy - r.top }));
+
+    const placed: { x: number; y: number; r: number }[] = [];
+    // Each star tries its own places (from its name) in rounds that ask less and less: first well clear of the
+    // orbits and the others, then closer together, then also over a track if the sky is full.
+    const rounds = [
+      { reach: 0.46, gap: 34, room: 1, tracks: true },
+      { reach: 0.48, gap: 20, room: 0.75, tracks: true },
+      { reach: 0.49, gap: 10, room: 0.55, tracks: true },
+      { reach: 0.49, gap: 6, room: 0.5, tracks: false },
+    ];
+    const fits = (x: number, y: number, r: number, round: (typeof rounds)[number]) =>
+      keepOut.every((o) => Math.hypot(x - o.x, y - o.y) > o.r + r * 0.6) &&
+      boxes.every((b) => x + r * 0.6 < b.x0 || x - r * 0.6 > b.x1 || y - r - 18 > b.y1 || y + r * 0.6 < b.y0) &&
+      (!round.tracks || tracks.every((t) => segDist(x, y, t) > t.pad + r * 0.55)) &&
+      placed.every((o) => Math.hypot(x - o.x, y - o.y) > (o.r + r) * round.room + round.gap);
+    const dirs = stars.map((s, i) => {
+      let uv = opts.layout?.[i];
+      if (!uv) {
+        const r = s.rarity.size * 0.5 * scale;
+        let spot: [number, number] | null = null;
+        let last: [number, number] = [0, 0];
+        for (const round of rounds) {
+          let [a, b] = s.place;
+          for (let k = 0; k < 160 && !spot; k++) {
+            const u = (a - 0.5) * 2 * round.reach;
+            const v = (b - 0.5) * 2 * round.reach;
+            last = [u, v];
+            if (fits(u * fw, v * fh, r, round)) spot = last;
+            a = (a + 0.6180339887) % 1;
+            b = (b + 0.7548776662) % 1;
+          }
+          if (spot) break;
+        }
+        uv = spot ?? last;
+        placed.push({ x: uv[0] * fw, y: uv[1] * fh, r });
+      }
+      return this.rig.overviewSkyDirection(uv[0], uv[1], frame);
+    });
+    // Where a star of a stargazer shines, it takes the place of the plain stars of the background.
+    const radii = stars.map((s) => (s.rarity.size * 0.5 * scale * 1.15) / view.focal);
+    clearStarsAround(this.stars, dirs, radii);
+    clearStarsAround(this.bandStars, dirs, radii);
+
+    const calm = this.opts.reducedMotion;
+    let k = 0;
+    const born = stars.map((s) => (!calm && opts.fresh?.has(s.login) ? this.skyTime + 0.6 + 0.9 * k++ : -100));
+    this.gazers.material.uniforms.uScale.value = scale;
+    this.gazers.set(stars, dirs, born);
+    this.labelFrame.gazers = stars.map((star) => ({ x: 0, y: 0, r: 0, visible: false, star }));
+  }
+
   /**
    * The star squadron in the battle: one ship per star on GitHub. `arriving`: the new ones drop out of hyperspace.
    * Returns how many ships fly (the squadron has a limit).
@@ -468,6 +594,7 @@ export class Universe {
     this.stars.material.uniforms.uPixelRatio.value = this.dpr;
     this.bandStars.material.uniforms.uPixelRatio.value = this.dpr;
     this.dust.material.uniforms.uPixelRatio.value = this.dpr;
+    this.gazers.material.uniforms.uPixelRatio.value = this.dpr;
     this.renderer.getDrawingBufferSize(this.drawingSize);
     resolution.value.copy(this.drawingSize);
     this.hyperspace?.setPixelRatio(this.dpr);
@@ -572,7 +699,19 @@ export class Universe {
     const hit = best as PickTarget | null;
     if (hit) return hit;
     const ship = this.fleet?.pickShip(this.rig.camera, x, y, this.frame.width, this.frame.height, minRadius > 20 ? 20 : 14);
-    return ship ? { type: "ship", star: ship.star || undefined } : null;
+    if (ship) return { type: "ship", star: ship.star || undefined };
+    // then the stars of the stargazers (the bigger, the bigger the target)
+    let gazer = -1;
+    let gazerDist = Infinity;
+    this.labelFrame.gazers.forEach((g, i) => {
+      if (!g.visible) return;
+      const d = Math.hypot(g.x - x, g.y - y);
+      if (d <= Math.max(g.r * 0.6, minRadius) && d < gazerDist) {
+        gazerDist = d;
+        gazer = i;
+      }
+    });
+    return gazer >= 0 ? { type: "gazer", index: gazer } : null;
   }
 
   // ---------- frame loop ----------
@@ -627,7 +766,8 @@ export class Universe {
     this.dust.material.uniforms.uBoost.value = 0.32 * (1 - 0.8 * w);
     this.hyperspace.update(cam, w, this.warpTravel);
     this.meteors.update(dt, cam, !this.opts.reducedMotion && w < 0.02);
-    this.fleet.update(dt, cam, this.rig.lookTarget, w);
+    this.gazers.update(cam, this.skyTime, 1 - 0.85 * w);
+    this.fleet.update(dt, cam, this.rig.lookTarget, w, closeness);
     if (this.nameIntro) {
       this.nameIntro.update(dt, cam, this.dpr);
       if (this.nameIntro.done) {
@@ -647,6 +787,7 @@ export class Universe {
 
     this.labelFrame.focused = focused;
     this.labelFrame.closeness = closeness;
+    this.labelFrame.gazerFade = (1 - closeness) * (1 - w);
     this.updateScreen();
     this.updateHover();
     this.opts.onFrame(this.labelFrame);
@@ -705,6 +846,12 @@ export class Universe {
     } else if (lf.moons.length) {
       lf.moons = [];
     }
+    // (the sprites keep their size in pixels, whatever the zoom)
+    const scale = this.gazers.material.uniforms.uScale.value as number;
+    lf.gazers.forEach((g, i) => {
+      this.screenOf(this.gazers.worldPoint(i, this.rig.camera, this.gazerPoint), 0, g);
+      g.r = g.star.rarity.size * 0.5 * scale;
+    });
   }
 
   private updateHover() {
@@ -722,6 +869,7 @@ export class Universe {
     const h = this.externalHover ?? this.hover;
     this.sun.setHover(h?.type === "sun");
     this.fleet.setSlowMotion(this.hover?.type === "ship");
+    this.gazers.material.uniforms.uHover.value = h?.type === "gazer" ? h.index : -1;
     this.bodies.forEach((b, i) => {
       b.hoverTarget = h?.type === "planet" && h.index === i ? 1 : 0;
       for (const m of b.moons) {

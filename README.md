@@ -150,17 +150,47 @@ Ton ist standardmäßig aus und lässt sich oben rechts einschalten (die Klänge
     Bändern; warme Triebwerke, zwei Abgasspuren.
   - Die **Plünderer** fliegen graue Pfeil-Jäger mit Rückenflosse, nach unten gebogenen Flügeln und grünem Visier;
     kalte, blauweiße Triebwerke.
-  - Großkampfschiffe: der Träger der Patrouille (Ring um die Mitte, sieben Düsen) und der Kreuzer der Plünderer
-    (Hammerkopf mit Geschütztürmen, Decks bis zum Kommandoturm). Beide haben Gräben mit Fensterreihen.
+  - Großkampfschiffe (`src/three/capitalShips.ts`, eigene Entwürfe im Stil klassischer Weltraum-Filme): die
+    Korvette der Patrouille (heller Hammerkopf mit Brückenfenstern und roten Streifen, Seitenmodule mit leuchtenden
+    Hangars, Doppeltürme, Flossen und eine Wand aus warmen Triebwerken) und der Dolch-Zerstörer der Plünderer
+    (schlanker Keil mit Lichterband an der Kante, gestufte Aufbauten, Kommandoturm mit Antennen, Geschütztürme,
+    Bauch-Hangar und große blauweiße Triebwerke). Die Rümpfe sind durch Querschnitte gezogen und mit Platten und
+    Kleinteilen bedeckt; sie zeigen dem Betrachter ihre leuchtenden Triebwerke.
+  - Bei einem Planeten werden alle Schiffe kleiner gezeichnet (Jäger, Blitze und Explosionen etwa halb so groß), und
+    rund 20 weitere Jäger springen aus dem Hyperraum dazu (auf schwachen Geräten 8); auf dem Weg zurück zur Übersicht
+    springen sie wieder weg.
   - Alle Jäger feuern kurze, dicke Blasterbolzen mit weißem Kern, immer aus beiden Kanonen zugleich: die Patrouille
     rot, die Plünderer grün. Die Jäger hängen sich eng an den Gegner, weichen in Schlangenlinien aus und rollen öfter.
   - Zeigt man auf ein Schiff, läuft der Kampf langsamer.
+- **Sterne am Himmel:** Wer dem Repository auf GitHub einen Stern gibt, bekommt einen eigenen Stern am Himmel der
+  Übersicht, mit seinem GitHub-Namen darunter. Jeder Stern hat eine Seltenheit wie bei Spielen: Gewöhnlich (44 %),
+  Ungewöhnlich (26 %), Selten (15 %), Episch (9 %), Legendär (5 %), Mythisch (1 %). Je seltener, desto größer und
+  aufwendiger (Strahlen, Ringe, Begleitstern, Pulsar-Strahlen, Spiralarme, Korona, Monde, Finsternis, Nebel,
+  Kristall, Regenbogenfarben). Pro Seltenheit gibt es 20 Sternarten (`src/ui/starKinds.ts`). Seltenheit, Art und
+  Platz ergeben sich fest aus dem GitHub-Namen, also sieht jeder Besucher denselben Stern. Freunde der Seite
+  bekommen immer einen Mythisch-Stern (`CHOSEN` in `src/ui/starKinds.ts`). Die Sterne liegen nicht auf den
+  Umlaufbahnen der Planeten und nicht hinter Text, Leiste oder Dock. Wo ein solcher Stern leuchtet, verschwinden die
+  normalen Hintergrundsterne. Je mehr es werden, desto mehr ersetzen sie also den Hintergrund. Test mit vielen
+  erfundenen Namen: `?sterne=probe60`.
+  - **Liste, jeden Tag um 9:00 Uhr:** GitHub zeigt die Liste der Stern-Geber nur angemeldet. Deshalb fragt eine
+    GitHub Action (`.github/workflows/stargazers.yml` mit `scripts/stargazers.mjs`) jeden Tag um 9:00 Uhr deutscher
+    Zeit nach und speichert die Liste samt Profilen in `public/stargazers.json` (ein Commit nur bei Änderungen).
+    Die Seite liest diese Datei von GitHub (`raw.githubusercontent.com`), egal wo sie gehostet ist; geht das nicht,
+    nimmt sie die mitgelieferte Kopie. Von Hand: `node scripts/stargazers.mjs` (mit angemeldeter GitHub CLI) oder
+    die Action im Tab „Actions“ starten. GitHub pausiert geplante Actions in öffentlichen Repositories nach 60 Tagen
+    ohne Aktivität; dann dort wieder einschalten.
+  - **Profile ab „Selten“:** Bei seltenen Sternen (Selten, Episch, Legendär, Mythisch) stehen GitHub-Bild und Name
+    am Stern; ein Klick öffnet eine Karte mit dem Profil (Name, Bio, Follower, Repos, Seltenheit, Sternart, seit
+    wann) und dem Link zu GitHub. Die Bilder lädt der Browser von `avatars.githubusercontent.com`.
+  - Neue Sterne leuchten auf, mit einer Meldung. Hover zeigt Name, Seltenheit und Art; ein Klick auf einen anderen
+    Stern öffnet das GitHub-Profil (auf Handys: zweimal tippen). Alle Sternarten ansehen: `?sterne=alle`, oder eine
+    Seltenheit, z. B. `?sterne=episch` bzw. `?sterne=1` … `?sterne=6`.
 - **Sternenstaffel:** Jeder Stern, den das Repository auf GitHub bekommt, schickt ein Schiff in die Schlacht: eigene
   Jäger mit goldenen Markierungen, in V-Formationen zu fünft, auf der Seite der Patrouille (bis zu 20 Schiffe, auf
   Handys 10). Die Zahl kommt von der öffentlichen GitHub-API (ohne Login), beim Start und dann alle zwei Minuten,
   solange die Seite sichtbar ist; der Browser merkt sie sich. Neue Sterne springen per Hyperraum ins Bild, mit
-  einer Meldung. Im Hero steht die Einladung mit der aktuellen Zahl; zeigt man auf ein Schiff der Staffel, steht
-  dort „GitHub-Stern Nr. …“. Welches Repository zählt, steht in `src/ui/stargazers.ts` (`STAR_REPO`).
+  einer Meldung. Zeigt man auf ein Schiff der Staffel, steht dort „GitHub-Stern Nr. …“. Welches Repository zählt,
+  steht in `src/ui/stargazers.ts` (`STAR_REPO`).
   Hinweis zum Datenschutz: Dafür fragt der Browser der Besucher direkt bei `api.github.com` an (liegt die Seite
   ohnehin auf GitHub Pages, sieht GitHub die Besuche sowieso).
 - **Minispiel:** `src/game/shooter.ts`, ein Weltraum-Shooter mit Power-ups. Schiffe und Farben entsprechen der

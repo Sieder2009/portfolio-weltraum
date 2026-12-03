@@ -16,10 +16,11 @@ import {
   setLoaderProgress,
   setLoaderSky,
   setSoundButton,
-  setStarCount,
   setThumbnails,
 } from "./components";
-import { watchStars } from "./stargazers";
+import { watchStargazers, watchStars } from "./stargazers";
+import { GazerLabels, showsProfile } from "./gazerLabels";
+import { RARITIES, STAR_KINDS, starFor, type GazerStar, type Stargazer } from "./starKinds";
 import type { GameHandle } from "../game/shooter";
 import { sampleHeading } from "./nameSample";
 import { Sound } from "./sound";
@@ -113,6 +114,11 @@ export class App {
   private gameLoading = false;
   private shipTip = document.createElement("div");
   private mousePointer = false;
+  /** the stars in the sky for the people who starred the repository, and their names */
+  private gazers: GazerStar[] = [];
+  private gazerLabels: GazerLabels | null = null;
+  /** on touch screens the first tap on such a star tells whose it is, a second one opens the profile */
+  private tappedGazer: { login: string; until: number } | null = null;
 
   constructor() {
     this.lenis = new Lenis({
@@ -163,7 +169,11 @@ export class App {
     if (this.frames) this.universe?.placeBlackHole(this.frames.overview);
     this.measure();
     this.started = true;
-    // Every star on GitHub sends a ship into the battle.
+    // Every star on GitHub sends a ship into the battle, and lights a star in the sky with the name of who gave it
+    // (?sterne=alle or ?sterne=episch etc. shows all kinds of stars instead).
+    const gallery = new URLSearchParams(location.search).get("sterne");
+    if (gallery) this.showStarGallery(gallery);
+    else watchStargazers((list, fresh) => this.onStargazers(list, fresh));
     watchStars((count, before) => this.onStars(count, before));
 
     await this.hideLoader(this.parse(location.hash));
@@ -174,7 +184,6 @@ export class App {
    * (once the loading screen is gone, so they can be seen), with a note.
    */
   private onStars(count: number, before: number | null) {
-    setStarCount(this.hero, count);
     const arriving = before === null || count > before;
     const apply = () => {
       this.universe?.setStarShips(count, arriving);
@@ -187,9 +196,94 @@ export class App {
           : `★ ${n} neue Sterne auf GitHub${ships ? ` – ${n} Schiffe springen in die Schlacht` : ""}`,
       );
     };
-    if (!arriving || !root.classList.contains("is-loading")) return apply();
-    const later = () => (root.classList.contains("is-loading") ? window.setTimeout(later, 400) : window.setTimeout(apply, 700));
+    if (!arriving) return apply();
+    this.afterLoading(apply);
+  }
+
+  /** runs `fn` once the loading screen is gone (at once if it is) */
+  private afterLoading(fn: () => void) {
+    if (!root.classList.contains("is-loading")) return fn();
+    const later = () => (root.classList.contains("is-loading") ? window.setTimeout(later, 400) : window.setTimeout(fn, 700));
     later();
+  }
+
+  /**
+   * Who starred the repository: a star in the sky for each, with the name. New ones flare up (once the loading
+   * screen is gone), with a note that says whose star it is and how rare.
+   */
+  private onStargazers(list: Stargazer[], fresh: string[]) {
+    const stars = list.map(starFor);
+    const freshSet = new Set(fresh);
+    const apply = () => {
+      this.gazers = stars;
+      this.universe?.setGazers(stars, { fresh: freshSet, avoid: this.gazerAvoid() });
+      const news = stars.filter((s) => freshSet.has(s.login));
+      if (!news.length) return;
+      const best = news.reduce((a, b) => (b.tier > a.tier ? b : a));
+      toast(
+        news.length === 1
+          ? `★ Neuer Stern am Himmel: ${best.login} – ${best.rarity.name}: ${best.look.name}`
+          : `★ ${news.length} neue Sterne am Himmel: ${news.map((s) => s.login).join(", ")}`,
+        6000,
+      );
+    };
+    if (!fresh.length) return apply();
+    this.afterLoading(apply);
+  }
+
+  /** what lies over the overview's sky (as it is at the top of the page): no star goes behind it */
+  private gazerAvoid() {
+    const boxes: { left: number; top: number; right: number; bottom: number }[] = [];
+    const add = (el: Element | null, scrolls: boolean) => {
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const dy = scrolls ? window.scrollY : 0;
+      boxes.push({ left: r.left - 12, right: r.right + 12, top: r.top + dy - 12, bottom: r.bottom + dy + 12 });
+    };
+    add(this.hero.querySelector(".hero-inner"), true);
+    add(this.topbar, false);
+    add(this.dock, false);
+    return boxes;
+  }
+
+  /**
+   * All kinds of stars at once (?sterne=alle), or the twenty of one rarity (?sterne=episch, or 1…6); ?sterne=probe60
+   * puts 60 made-up stargazers into the sky, to see how they are spread.
+   */
+  private showStarGallery(which: string) {
+    const key = which.toLowerCase();
+    const probe = /^probe(\d*)$/.exec(key);
+    if (probe) {
+      const n = Math.min(400, Number(probe[1] || 40));
+      this.gazers = Array.from({ length: n }, (_, i) => starFor({ login: `probe-${i + 1}`, at: "" }));
+      this.universe?.setGazers(this.gazers, { avoid: this.gazerAvoid() });
+      return;
+    }
+    const one = RARITIES.findIndex((r, i) => r.id === key || r.name.toLowerCase() === key || String(i + 1) === key);
+    const tiers = one >= 0 ? [one] : RARITIES.map((_, i) => i);
+    const stars: GazerStar[] = [];
+    const layout: [number, number][] = [];
+    for (const [row, tier] of tiers.entries()) {
+      STAR_KINDS[tier].forEach((look, kind) => {
+        stars.push({ login: look.name, at: "", tier, kind, rarity: RARITIES[tier], look, place: [kind / 20, tier / 6], demo: true });
+        if (one >= 0) layout.push([((kind % 5) / 4 - 0.5) * 0.84, (0.5 - Math.floor(kind / 5) / 3) * 0.8]);
+        else layout.push([(kind / 19 - 0.5) * 0.94, (0.5 - row / 5) * 0.86]);
+      });
+    }
+    const frame = this.frames?.overview;
+    const scale = one >= 0 ? 1 : Math.min(1, Math.max(0.2, ((frame?.freeWidth ?? 1200) * 0.94) / 19 / 120));
+    this.gazers = stars;
+    this.universe?.setGazers(stars, { layout, scale });
+    if (this.gazerLabels) this.gazerLabels.names = one >= 0;
+  }
+
+  /** what the tip and the note say about a star in the sky */
+  private gazerText(g: GazerStar) {
+    if (g.demo) return `${g.rarity.name} · ${g.look.name} · Art ${g.kind + 1}/20`;
+    const date = g.at ? new Date(g.at) : null;
+    const since = date && !isNaN(date.getTime()) ? ` · seit ${date.toLocaleDateString("de-DE", { day: "numeric", month: "short", year: "numeric" })}` : "";
+    return `★ ${g.login} · ${g.rarity.name}: ${g.look.name}${since}`;
   }
 
   // ---------- 3D ----------
@@ -202,7 +296,10 @@ export class App {
       lowPower: coarsePointer.matches || (navigator.hardwareConcurrency ?? 8) <= 4,
       onHover: (t) => this.onSceneHover(t),
       onSelect: (t) => this.onSceneSelect(t),
-      onFrame: (f) => this.labels?.update(f),
+      onFrame: (f) => {
+        this.labels?.update(f);
+        this.gazerLabels?.update(f.gazers, f.gazerFade);
+      },
       beforeFrame: (time) => this.frame(time),
       onProgress: (p, label) => setLoaderProgress(this.loader, p * 0.9, label),
       onSky: (picture) => setLoaderSky(this.loader, picture),
@@ -229,6 +326,7 @@ export class App {
         this.labels?.setHover(this.hoverPlanet, id);
       },
     });
+    this.gazerLabels = new GazerLabels(this.labelsEl);
     this.computeFrames();
     setLoaderProgress(this.loader, 1, "Startklar");
     universe.start();
@@ -239,15 +337,53 @@ export class App {
     this.labels?.setHover(t?.type === "planet" ? t.index : null, t?.type === "moon" ? t.projectId : null);
     // (a ship of the star squadron says which star on GitHub it stands for)
     if (t?.type === "ship") this.shipTip.textContent = t.star ? `GitHub-Stern Nr. ${t.star} · Klicken: Minispiel` : "Klicken: Minispiel starten";
-    this.shipTip.classList.toggle("is-on", t?.type === "ship" && this.mousePointer);
-    if (t) this.sound.blip(t.type === "planet" ? 1 + t.index * 0.04 : t.type === "moon" ? 1.5 : t.type === "ship" ? 1.8 : 0.8);
+    this.shipTip.style.removeProperty("--tip-c");
+    // (a star in the sky says whose it is, how rare and which kind)
+    const gazer = t?.type === "gazer" ? this.gazers[t.index] : undefined;
+    if (gazer) {
+      this.shipTip.textContent = this.gazerText(gazer) + (gazer.demo ? "" : " · Klicken: Profil");
+      this.shipTip.style.setProperty("--tip-c", gazer.rarity.color);
+    }
+    // (not over the card of the star it points at)
+    const tip = t?.type === "ship" || (!!gazer && this.gazerLabels?.cardLogin !== gazer.login);
+    this.shipTip.classList.toggle("is-on", tip && this.mousePointer);
+    if (t) {
+      const pitch = { planet: 1 + (t.type === "planet" ? t.index : 0) * 0.04, moon: 1.5, ship: 1.8, gazer: 2 + (gazer?.tier ?? 0) * 0.08, sun: 0.8 };
+      this.sound.blip(pitch[t.type]);
+    }
   }
 
   private onSceneSelect(t: PickTarget) {
     if (t.type === "sun") this.goToStop(0);
     else if (t.type === "planet") this.goToStop(t.index + 1);
     else if (t.type === "ship") this.openGame(true);
+    else if (t.type === "gazer") this.selectGazer(t.index);
     else this.open(`#/${sections[t.index].slug}/${t.projectId}`);
+  }
+
+  /**
+   * A click on a star in the sky: a rare one opens the card with its owner's profile, any other the GitHub profile
+   * of whose it is (on touch screens: the second tap).
+   */
+  private selectGazer(index: number) {
+    const g = this.gazers[index];
+    if (!g) return;
+    // (a rare star shows its owner's profile on the page, with the way to GitHub on the card)
+    if (showsProfile(g)) {
+      this.tappedGazer = null;
+      this.gazerLabels?.openCard(index);
+      this.shipTip.classList.remove("is-on");
+      return;
+    }
+    const now = performance.now();
+    const second = this.tappedGazer?.login === g.login && now < this.tappedGazer.until;
+    if (g.demo || (!this.mousePointer && !second)) {
+      toast(this.gazerText(g) + (g.demo ? "" : " · nochmal tippen: Profil"), 4000);
+      this.tappedGazer = { login: g.login, until: now + 4000 };
+      return;
+    }
+    this.tappedGazer = null;
+    window.open(`https://github.com/${encodeURIComponent(g.login)}`, "_blank", "noopener,noreferrer");
   }
 
   // ---------- The mini game (a click on a ship, or #/spiel) ----------
@@ -762,6 +898,7 @@ export class App {
     const pos = (e: PointerEvent) => [e.clientX, e.clientY] as const;
     this.stage.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      this.mousePointer = e.pointerType === "mouse";
       this.universe?.pointerDown(...pos(e), e.pointerType !== "mouse");
       this.stage.classList.add("is-down");
     });

@@ -118,6 +118,16 @@ export class CameraRig {
     return { dir, right, up, focal, freeWidth: frame.freeWidth, freeHeight: frame.freeHeight, portrait: frame.width < frame.height };
   }
 
+  /** Where the camera is in the overview. */
+  overviewPosition(frame: Frame = this.frame) {
+    const pos = new THREE.Vector3();
+    const current = this.frame;
+    this.frame = frame;
+    this.overviewPose(pos, new THREE.Vector3());
+    this.frame = current;
+    return pos;
+  }
+
   /** The sky direction that shows at a place of the overview's free area (fractions of it from its centre: right, up). */
   overviewSkyDirection(u: number, v: number, frame: Frame = this.frame) {
     const o = this.overviewView(frame);

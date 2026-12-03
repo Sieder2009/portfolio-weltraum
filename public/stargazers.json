@@ -1,0 +1,25 @@
+{
+  "stargazers": [
+    {
+      "login": "Ryhox",
+      "at": "2026-12-03T13:25:57Z",
+      "avatar": "https://avatars.githubusercontent.com/u/169840624?v=4",
+      "profile": {
+        "bio": "@Ottooris @Plattnericus @Sieder2009  <3",
+        "followers": 8,
+        "repos": 11
+      }
+    },
+    {
+      "login": "Plattnericus",
+      "at": "2026-12-03T13:26:16Z",
+      "avatar": "https://avatars.githubusercontent.com/u/160856962?v=4",
+      "profile": {
+        "name": "Nexor",
+        "bio": "Working mostly with Friends.                                          \r\n@Ryhox, @Ottooris",
+        "followers": 22,
+        "repos": 11
+      }
+    }
+  ]
+}

@@ -415,6 +415,7 @@ const STAR_VERTEX = /* glsl */ `
 attribute float aSize;
 attribute vec3 aColor;
 attribute float aPhase;
+attribute float aHide;
 uniform float uTime;
 uniform float uPixelRatio;
 uniform float uTwinkle;
@@ -445,7 +446,8 @@ void main() {
   vec3 sc = vec3(1.0 + 0.05 * s2 * uTwinkle, 1.0, 1.0 - 0.05 * s2 * uTwinkle);
   // (brightness rises steeply with the size: most stars are barely there, a few blaze)
   float peak = uAttenuate > 0.0 ? 0.45 + aSize * 0.42 : min(0.03 + 0.12 * aSize * aSize * aSize, 4.0);
-  vColor = aColor * sc * tw * uBoost * peak;
+  // (1 where a star of a stargazer took its place, see clearStarsAround)
+  vColor = aColor * sc * tw * uBoost * peak * (1.0 - aHide);
   // far stars behind the black hole are swallowed by its shadow
   if (uAttenuate <= 0.0 && uBhR > 0.0) {
     vec3 dir = normalize((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition);
@@ -595,6 +597,7 @@ export function createStars(count: number, opts: StarOptions = {}): StarLayer {
   geometry.setAttribute("aColor", new THREE.BufferAttribute(colors, 3));
   geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
   geometry.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
+  geometry.setAttribute("aHide", new THREE.BufferAttribute(new Float32Array(count), 1));
 
   const bh = opts.blackHole;
   const material = new THREE.ShaderMaterial({
@@ -617,6 +620,30 @@ export function createStars(count: number, opts: StarOptions = {}): StarLayer {
   points.frustumCulled = false;
   points.renderOrder = -5;
   return { points, material };
+}
+
+/**
+ * The plain stars of a layer give way where a star of a stargazer shines: within `angles[i]` (radians) of
+ * `dirs[i]` they fade out, so the sky does not fill up the more stars there are.
+ */
+export function clearStarsAround(layer: StarLayer, dirs: THREE.Vector3[], angles: number[]) {
+  const attr = layer.points.geometry.getAttribute("aHide") as THREE.BufferAttribute;
+  const pos = layer.points.geometry.getAttribute("position");
+  const hide = attr.array as Float32Array;
+  const cos = angles.map((a) => Math.cos(a));
+  const p = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i).normalize();
+    let h = 0;
+    for (let k = 0; k < dirs.length && h < 1; k++) {
+      const c = p.dot(dirs[k]);
+      if (c < cos[k]) continue;
+      const ang = Math.acos(Math.min(1, c));
+      h = Math.max(h, 1 - THREE.MathUtils.smoothstep(ang, angles[k] * 0.7, angles[k]));
+    }
+    hide[i] = h;
+  }
+  attr.needsUpdate = true;
 }
 
 // ---------- Shooting stars: now and then a thin streak across the part of the sky in view ----------

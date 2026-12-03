@@ -1,0 +1,38 @@
+name: Sterne am Himmel
+
+# Every day at 9:00 German time: who starred the repository (with their GitHub profiles) goes into
+# public/stargazers.json, which the page reads for its stars in the sky (see scripts/stargazers.mjs).
+on:
+  schedule:
+    # (GitHub's schedule is in UTC: 9:00 in Germany is 8:00 UTC in winter and 7:00 UTC in summer; the script only
+    # goes on for the one of the two that is 9:00 there)
+    - cron: "0 7 * * *"
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: stargazers
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Ask GitHub who starred the repository
+        run: node scripts/stargazers.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SCHEDULE: ${{ github.event.schedule }}
+      - name: Save the list if it changed
+        run: |
+          if git diff --quiet -- public/stargazers.json && git ls-files --error-unmatch public/stargazers.json >/dev/null 2>&1; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          git add public/stargazers.json
+          git commit -m "chore: update stargazers"
+          git push

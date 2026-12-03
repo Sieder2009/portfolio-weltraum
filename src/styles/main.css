@@ -1343,55 +1343,6 @@ html:not(.is-loading) .scroll-cue {
   color: var(--text-faint);
 }
 
-/* The invitation to star the project on GitHub: each star is a ship in the battle. */
-.hero-stars {
-  margin-top: 20px;
-}
-
-.hero-stars a {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font: 500 12px/1.5 var(--font-mono);
-  letter-spacing: 0.03em;
-  color: var(--text-soft);
-  transition: color 0.3s;
-}
-
-.hero-stars a:hover {
-  color: var(--text);
-}
-
-.hero-stars svg {
-  font-size: 14px;
-  opacity: 0.7;
-}
-
-.hs-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid rgba(255, 207, 120, 0.45);
-  border-radius: 4px;
-  color: #ffd27a;
-  font-size: 12px;
-  text-shadow: 0 0 10px rgba(255, 200, 100, 0.8);
-  transition:
-    background 0.3s,
-    box-shadow 0.3s;
-}
-
-.hero-stars a:hover .hs-icon {
-  background: rgba(255, 207, 120, 0.14);
-  box-shadow: 0 0 18px rgba(255, 200, 100, 0.35);
-}
-
-.hs-count {
-  color: #ffd27a;
-}
-
 /* ==========================================================================
    Labels next to planets and moons
    ========================================================================== */
@@ -3395,6 +3346,203 @@ html.is-loading .dock {
   transition:
     opacity 0.2s ease,
     transform 0.2s var(--ease-out);
+}
+
+/* the names under the stars of the people who starred the repository, in the colour of the star's rarity */
+.glabels {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 0.4s ease;
+}
+
+html.is-loading .glabels {
+  display: none;
+}
+
+.glabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% 0;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--c);
+  font: 600 10px/1.2 var(--font-mono);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  text-shadow:
+    0 0 6px rgba(2, 3, 9, 0.95),
+    0 0 2px rgba(2, 3, 9, 1);
+  opacity: 0.78;
+  will-change: transform;
+}
+
+.glabel-t3,
+.glabel-t4,
+.glabel-t5 {
+  font-size: 11px;
+  opacity: 0.92;
+}
+
+.glabel-t4,
+.glabel-t5 {
+  font-weight: 700;
+  text-shadow:
+    0 0 6px rgba(2, 3, 9, 0.95),
+    0 0 12px color-mix(in srgb, var(--c) 55%, transparent);
+}
+
+/* a rare star: its owner's GitHub picture beside the name */
+.glabel.has-avatar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px 2px 2px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  background: rgba(6, 8, 16, 0.6);
+  opacity: 0.95;
+}
+
+.glabel-avatar {
+  flex: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 0 0 1.5px var(--c),
+    0 0 10px color-mix(in srgb, var(--c) 60%, transparent);
+}
+
+/* the card with the GitHub profile of a rare star's owner, beside the star */
+.gcard {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 40;
+  padding: 16px 16px 14px;
+  border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
+  border-radius: 14px;
+  background: rgba(10, 12, 22, 0.9);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.55),
+    0 0 32px color-mix(in srgb, var(--c) 22%, transparent);
+  color: var(--text);
+  font: 400 13px/1.5 var(--font-body);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.gcard.is-on {
+  opacity: 1;
+}
+
+.gcard-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(226, 231, 255, 0.16);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-soft);
+  font: 400 18px/1 var(--font-body);
+  cursor: pointer;
+}
+
+.gcard-close:hover {
+  border-color: var(--c);
+  color: #fff;
+}
+
+.gcard-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 30px;
+}
+
+.gcard-avatar {
+  flex: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 0 0 2px var(--c),
+    0 0 18px color-mix(in srgb, var(--c) 55%, transparent);
+}
+
+.gcard-names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gcard-name {
+  font: 700 17px/1.2 var(--font-display);
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+}
+
+.gcard-login {
+  color: var(--text-soft);
+  font: 500 12px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.gcard-bio {
+  margin: 12px 0 0;
+  color: var(--text-soft);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.gcard-star {
+  margin: 12px 0 0;
+  color: var(--text-soft);
+  font: 600 12px/1.45 var(--font-mono);
+  letter-spacing: 0.03em;
+}
+
+.gcard-rarity {
+  color: var(--c);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--c) 70%, transparent);
+}
+
+.gcard-facts {
+  margin: 5px 0 0;
+  color: var(--text-faint);
+  font: 500 11.5px/1.5 var(--font-mono);
+}
+
+.gcard-link {
+  display: inline-flex;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--c) 60%, transparent);
+  border-radius: 8px;
+  color: var(--c);
+  font: 600 11.5px/1 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+
+.gcard-link:hover {
+  background: color-mix(in srgb, var(--c) 16%, transparent);
+  color: #fff;
+}
+
+.ship-tip[style*="--tip-c"] {
+  border-color: color-mix(in srgb, var(--tip-c) 70%, transparent);
+  color: var(--tip-c);
 }
 
 .ship-tip.is-on {
